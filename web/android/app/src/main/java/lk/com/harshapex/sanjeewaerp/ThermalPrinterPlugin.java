@@ -101,9 +101,15 @@ public class ThermalPrinterPlugin extends Plugin {
             BluetoothSocket socket = null;
             try {
                 BluetoothDevice device = a.getRemoteDevice(address);
-                a.cancelDiscovery();
-                socket = device.createRfcommSocketToServiceRecord(SPP);
-                socket.connect();
+                // cancelDiscovery() needs BLUETOOTH_SCAN on Android 12+ (many tablets). We only
+                // use paired printers and never scan, so skip it when that permission is missing.
+                try {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+                        || getContext().checkSelfPermission("android.permission.BLUETOOTH_SCAN") == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        a.cancelDiscovery();
+                    }
+                } catch (SecurityException ignored) { /* not scanning anyway */ }
+                socket = connect(device);
                 OutputStream out = socket.getOutputStream();
                 int chunk = 512;
                 for (int i = 0; i < bytes.length; i += chunk) {
@@ -121,5 +127,26 @@ public class ThermalPrinterPlugin extends Plugin {
                 if (socket != null) try { socket.close(); } catch (Exception ignored) {}
             }
         }).start();
+    }
+
+    /** Standard SPP socket first; cheap printers often need the insecure socket or channel 1. */
+    private BluetoothSocket connect(BluetoothDevice device) throws Exception {
+        Exception last;
+        try {
+            BluetoothSocket s = device.createRfcommSocketToServiceRecord(SPP);
+            s.connect();
+            return s;
+        } catch (Exception e) { last = e; }
+        try {
+            BluetoothSocket s = device.createInsecureRfcommSocketToServiceRecord(SPP);
+            s.connect();
+            return s;
+        } catch (Exception e) { last = e; }
+        try {
+            BluetoothSocket s = (BluetoothSocket) device.getClass().getMethod("createRfcommSocket", int.class).invoke(device, 1);
+            s.connect();
+            return s;
+        } catch (Exception e) { last = e; }
+        throw last;
     }
 }
