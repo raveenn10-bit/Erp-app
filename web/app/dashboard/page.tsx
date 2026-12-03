@@ -61,6 +61,7 @@ import { CustomerAdminActions, ProductAdminActions, StockAdminActions } from "@/
 import type { InvoiceDetail } from "@/lib/invoice/model";
 import { DutyPanel } from "@/components/duty-panel";
 import { LiveTracking } from "@/components/live-tracking";
+import { SalesSummary } from "@/components/sales-summary";
 import { endDutyForLogout, initTracking } from "@/lib/tracking";
 import { BiometricSettings } from "@/components/biometric-login";
 import { UserGuide } from "@/components/user-guide";
@@ -150,6 +151,7 @@ const menu = [
   { name: "Inventory", si: "තොග", icon: Warehouse },
   { name: "Distribution", si: "බෙදාහැරීම", icon: Truck },
   { name: "Live Tracking", si: "සජීවී ලුහුබැඳීම", icon: MapPin },
+  { name: "Sales Summary", si: "විකුණුම් සාරාංශය", icon: ClipboardList },
   { name: "Customers", si: "ගනුදෙනුකරුවන්", icon: Building2 },
   { name: "Invoices", si: "බිල්පත් / POS", icon: FileText },
   { name: "Free Issues", si: "නොමිලේ නිකුත් කිරීම්", icon: Gift },
@@ -321,7 +323,8 @@ function Workspace() {
   const visibleMenu = menu.filter(
     (i) => user.admin || (
       !["Team", "Settings", "Reports", "Expenses", "Live Tracking"].includes(i.name) &&
-      (i.name !== "Distribution" || user.role_id === "sales_rep")
+      (i.name !== "Distribution" || user.role_id === "sales_rep") &&
+      (i.name !== "Sales Summary" || user.role_id === "sales_rep")
     ),
   );
   const roleLabel = user.admin ? "Admin" : "Sales Representative";
@@ -507,6 +510,18 @@ function Workspace() {
           )}{" "}
           {tab === "Overview" && !user.admin && (
             <DutyPanel userId={user.id} customers={customers.data || []} />
+          )}
+          {tab === "Sales Summary" && (user.admin || user.role_id === "sales_rep") && (
+            <>
+              <Lead
+                title="Sales summary · විකුණුම් සාරාංශය"
+                subtitle="What was sold, to which shop, free issues and collections — by day, week, month or up to 6 months."
+              />
+              <SalesSummary
+                admin={!!user.admin}
+                reps={(staff.data || []).filter((x) => x.role_id === "sales_rep").map((x) => ({ id: x.id, name: x.name }))}
+              />
+            </>
           )}
           {tab === "Live Tracking" && user.admin && (
             <>

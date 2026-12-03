@@ -1292,3 +1292,47 @@ tr.voided td { opacity: .55; text-decoration: line-through; }
 .lt-summary b { font-size: 20px; } .lt-summary small { color: var(--brand-text-muted); font-size: 12px; }
 .lt-privacy { font-size: 12px; text-align: center; }
 @media (max-width: 760px) { .lt-summary { grid-template-columns: 1fr 1fr; } .lt-map { height: 56vh; } .lt-updated { margin-left: 0; } }
+
+/* ---- Sales summary ---- */
+.ss { display: grid; gap: 16px; }
+.ss-controls { display: grid; gap: 12px; }
+.ss-presets { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: thin; }
+.ss-presets button { flex: 0 0 auto; border: 1px solid var(--brand-border); background: var(--brand-surface); color: inherit; border-radius: 999px; padding: 7px 12px; font: inherit; font-size: 12.5px; font-weight: 650; cursor: pointer; white-space: nowrap; }
+.ss-presets button.active { background: var(--brand-primary, #0C5051); border-color: var(--brand-primary, #0C5051); color: #fff; }
+.ss-dates { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.ss-dates label { flex: 1 1 150px; }
+.ss-dates > button.small { min-height: 42px; }
+.ss-period { margin: 0; font-size: 13px; }
+.ss-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+.ss-tile { display: grid; gap: 3px; }
+.ss-tile-label { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--brand-text-muted); text-transform: uppercase; letter-spacing: .05em; }
+.ss-tile b { font-size: 20px; }
+.ss-tile small { color: var(--brand-text-muted); font-size: 12px; display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.ss-tile.good small { color: #1f9d55; } .ss-tile.bad small { color: var(--danger, #c0392b); }
+.ss-days { display: grid; gap: 6px; }
+.ss-day { display: grid; grid-template-columns: 110px 1fr auto; grid-template-rows: auto auto; column-gap: 10px; align-items: center; text-align: left; background: none; border: 0; padding: 6px 4px; border-radius: 8px; cursor: pointer; font: inherit; color: inherit; }
+.ss-day:hover { background: var(--brand-surface-muted, rgba(12,80,81,.05)); }
+.ss-day span { font-size: 12.5px; }
+.ss-day i { height: 10px; border-radius: 6px; background: linear-gradient(90deg, #0C5051, #3aa58a); }
+.ss-day b { font-size: 13px; text-align: right; }
+.ss-day small { grid-column: 2 / 4; font-size: 11.5px; color: var(--brand-text-muted); }
+.ss-table td, .ss-table th { white-space: nowrap; }
+.ss-table td:first-child { white-space: normal; min-width: 130px; }
+.ss-table tfoot td { font-weight: 800; border-top: 2px solid var(--brand-border); }
+.ss-shops { display: grid; gap: 8px; }
+.ss-shop { border: 1px solid var(--brand-border); border-radius: 12px; overflow: hidden; }
+.ss-shop-head, .ss-toggle { width: 100%; display: flex; align-items: center; gap: 10px; justify-content: space-between; background: none; border: 0; padding: 12px 14px; font: inherit; color: inherit; cursor: pointer; text-align: left; }
+.ss-toggle { padding: 0; } .ss-toggle h3 { margin: 0; }
+.ss-shop-head > span:first-child { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.ss-shop-head small { color: var(--brand-text-muted); font-size: 12px; }
+.ss-shop-amt { display: grid; text-align: right; }
+.ss-due { color: #b45309 !important; }
+.ss-chev { transition: transform .2s; flex: 0 0 auto; }
+.ss-shop.open .ss-chev, .ss-toggle[aria-expanded="true"] .ss-chev { transform: rotate(180deg); }
+.ss-shop-body { padding: 0 14px 12px; display: grid; gap: 10px; }
+.ss-items { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.ss-items li { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; padding: 6px 0; border-top: 1px dashed var(--brand-border); }
+.ss-items em { color: #1f9d55; font-style: normal; font-weight: 700; }
+.ss-bills { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--brand-text-muted); }
+.ss-bills span { background: var(--brand-surface-muted, rgba(12,80,81,.06)); border-radius: 999px; padding: 3px 9px; }
+@media (max-width: 560px) { .ss-tiles { grid-template-columns: 1fr 1fr; } .ss-tile b { font-size: 17px; } .ss-day { grid-template-columns: 86px 1fr auto; } }
