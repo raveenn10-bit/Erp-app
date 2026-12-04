@@ -1538,3 +1538,11 @@ tr.voided td { opacity: .55; text-decoration: line-through; }
 span.hl-special:not(.hl-chip) { background: none; color: #b8860b; }
 .hl-total { color: #0f766e; }
 .pt-chip-wholesale { background: #e7f8ec; color: #15803d; margin-left: 0; } .pt-chip-retail { background: #eef4ff; color: #2563eb; margin-left: 0; } .pt-chip-special { background: #fdf3d7; color: #8a6400; margin-left: 0; }
+
+/* Price type selector inside the bill (Wholesale / Retail / Special) */
+.pos-sec-price { border-color: #1f7a4d; background: #f0faf4; } .pos-sec-price .pos-label { color: #1f7a4d; }
+.pos-pricetype { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; background: #fff; border: 1px solid var(--brand-border); border-radius: 12px; padding: 4px; }
+.pos-pricetype button { border: 0; background: none; border-radius: 9px; min-height: 42px; font: inherit; font-weight: 800; font-size: 13px; cursor: pointer; color: inherit; display: inline-flex; gap: 4px; align-items: center; justify-content: center; }
+.pos-pricetype button.pt-wholesale.on { background: #1f7a4d; color: #fff; } .pos-pricetype button.pt-retail.on { background: #2563eb; color: #fff; } .pos-pricetype button.pt-special.on { background: #b8860b; color: #fff; }
+.pos-pricetype button:disabled { opacity: .35; cursor: not-allowed; }
+@media (min-width: 600px) and (max-width: 860px) { .pos-pricetype button { font-size: 12px; min-height: 40px; } }

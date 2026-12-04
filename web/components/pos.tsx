@@ -252,6 +252,18 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
         )}
       </section>
 
+      <section className="pos-sec pos-sec-price" aria-label="Price type">
+        <label className="pos-label"><Tag size={14} /> Price type · මිල වර්ගය</label>
+        <div className="pos-pricetype" role="radiogroup" aria-label="Price type">
+          {(['wholesale', 'retail', 'special'] as Mode[]).map((m) => (
+            <button type="button" key={m} role="radio" aria-checked={mode === m} className={`pt-${m} ${mode === m ? 'on' : ''}`} disabled={m === 'special' && !special} title={m === 'special' && !special ? 'Choose a Special Customer to use package prices' : undefined} onClick={() => setMode(m)}>
+              {m === 'special' ? <><Crown size={13} /> Special</> : m === 'retail' ? 'Retail' : 'Wholesale'}
+            </button>
+          ))}
+        </div>
+        <small className="muted">{mode === 'special' ? `Package prices${pack ? ` · ${pack.name}` : ''} (items not in the package use wholesale)` : mode === 'retail' ? 'Retail prices for every item in this bill' : 'Wholesale prices for every item in this bill'}</small>
+      </section>
+
       <div className="pos-lines">
         {!calc.rows.length && <p className="muted pos-empty">Tap products to add them. · නිෂ්පාදන තෝරන්න.</p>}
         {calc.rows.map((r) => (
