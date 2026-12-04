@@ -146,6 +146,34 @@ function CreditPolicyCard() {
   );
 }
 
+function DiscountPolicyCard() {
+  const client = useQueryClient();
+  const q = useQuery({ queryKey: ['discount-policy'], queryFn: () => api<{ repDiscountAllowed: boolean; repMaxPercent: number }>('/discount-policy') });
+  const [busy, setBusy] = useState(false);
+  if (!q.data) return null;
+  async function save(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const f = new FormData(e.currentTarget);
+    setBusy(true);
+    try {
+      await api('/discount-policy', { method: 'PUT', body: JSON.stringify({ repDiscountAllowed: f.get('allow') === 'on', repMaxPercent: Math.min(100, Math.max(0, Number(f.get('max')) || 0)) }) });
+      toast('Discount rule saved');
+      await client.invalidateQueries({ queryKey: ['discount-policy'] });
+    } catch (err) { toast((err as Error).message); } finally { setBusy(false); }
+  }
+  return (
+    <form className="panel" onSubmit={save}>
+      <div className="panel-head"><h3><ShieldCheck size={16} /> Sales rep discount · නියෝජිත වට්ටම</h3></div>
+      <div className="form-grid">
+        <label className="check-field"><input type="checkbox" name="allow" defaultChecked={q.data.repDiscountAllowed} /> Sales reps may give a bill discount</label>
+        <label>Maximum discount for reps (%)<input name="max" type="number" min="0" max="100" step="0.5" defaultValue={q.data.repMaxPercent} /></label>
+      </div>
+      <p className="muted" style={{ fontSize: 12 }}>Admin is never limited. A Special Customer's saved discount is always allowed. Free issues are not counted as discount.</p>
+      <div className="form-actions"><button className="primary" disabled={busy}><Save size={15} /> Save rule</button></div>
+    </form>
+  );
+}
+
 export function SpecialCustomers({ admin, customers, products, onOpenAccount }: { admin: boolean; customers: Cust[]; products: Prod[]; onOpenAccount: (id: string) => void }) {
   const client = useQueryClient();
   const list = useQuery({ queryKey: ['special-customers'], queryFn: () => api<SC[]>('/special-customers') });
@@ -232,7 +260,7 @@ export function SpecialCustomers({ admin, customers, products, onOpenAccount }: 
         </>
       )}
 
-      {view === 'policy' && admin && <CreditPolicyCard />}
+      {view === 'policy' && admin && <><CreditPolicyCard /><DiscountPolicyCard /></>}
     </div>
   );
 }

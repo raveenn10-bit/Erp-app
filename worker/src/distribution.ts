@@ -119,6 +119,16 @@ export async function creditPolicy(db: D1Database): Promise<CreditPolicy> {
   }
 }
 
+export type DiscountPolicy = { repDiscountAllowed: boolean; repMaxPercent: number };
+export async function discountPolicy(db: D1Database): Promise<DiscountPolicy> {
+  const r = await db.prepare("SELECT value FROM system_settings WHERE key='discount_policy'").first<{ value: string }>();
+  try {
+    return { repDiscountAllowed: true, repMaxPercent: 100, ...(r ? JSON.parse(r.value) : {}) };
+  } catch {
+    return { repDiscountAllowed: true, repMaxPercent: 100 };
+  }
+}
+
 type VariantRow = {
   id: string;
   retail_cents: number;
@@ -202,10 +212,10 @@ async function postInvoice(
   }
   const customer = await db
     .prepare(
-      "SELECT c.id,c.credit_days,c.credit_limit_cents,c.whatsapp,c.phone,c.is_special,c.pricing_package_id,c.allow_full_credit,pp.name AS package_name FROM customers c LEFT JOIN pricing_packages pp ON pp.id=c.pricing_package_id AND pp.active=1 WHERE c.id=? AND c.active=1",
+      "SELECT c.id,c.credit_days,c.credit_limit_cents,c.whatsapp,c.phone,c.is_special,c.pricing_package_id,c.allow_full_credit,c.special_discount_type,c.special_discount_value,pp.name AS package_name FROM customers c LEFT JOIN pricing_packages pp ON pp.id=c.pricing_package_id AND pp.active=1 WHERE c.id=? AND c.active=1",
     )
     .bind(input.customerId)
-    .first<{ id: string; credit_days: number; credit_limit_cents: number; whatsapp: string; phone: string; is_special: number; pricing_package_id: string | null; allow_full_credit: number | null; package_name: string | null }>();
+    .first<{ id: string; credit_days: number; credit_limit_cents: number; whatsapp: string; phone: string; is_special: number; pricing_package_id: string | null; allow_full_credit: number | null; package_name: string | null; special_discount_type: string; special_discount_value: number }>();
   if (!customer) throw new Error("Customer unavailable");
   // Special customer: prices from the assigned package (stored on each line, so later package changes never touch old bills).
   const specialPrices = new Map<string, number>();
@@ -241,6 +251,17 @@ async function postInvoice(
     })),
     input.invoiceDiscount as Discount | undefined,
   );
+  if (!p.admin && totals.invoiceDiscountCents > 0) {
+    // Sales reps: bill discount only if the admin allows it, and within the limit.
+    const dp = await discountPolicy(db);
+    const base = totals.totalCents + totals.invoiceDiscountCents;
+    // A Special Customer's own saved discount (set by the admin) is always allowed.
+    const specialAllowance = !customer.is_special ? 0 : customer.special_discount_type === "percent" ? Math.round((base * customer.special_discount_value) / 10000) : customer.special_discount_type === "fixed" ? customer.special_discount_value : 0;
+    const withinSpecial = totals.invoiceDiscountCents <= specialAllowance;
+    if (!withinSpecial && !dp.repDiscountAllowed) throw new Error("Bill discounts are not allowed for sales reps. Ask the admin.");
+    if (!withinSpecial && totals.invoiceDiscountCents > Math.max(specialAllowance, Math.round((base * dp.repMaxPercent) / 100)))
+      throw new Error(`Maximum bill discount for sales reps is ${dp.repMaxPercent}%.`);
+  }
   if (input.amountPaidCents > totals.totalCents)
     throw new Error("Amount paid exceeds invoice total");
   const outstanding = totals.totalCents - input.amountPaidCents;

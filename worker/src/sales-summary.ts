@@ -50,7 +50,13 @@ routes.get("/sales-summary", async (c) => {
   const repId = p.admin ? c.req.query("repId") || null : p.id;
   const from = new Date(startMs).toISOString(),
     to = new Date(endMs).toISOString();
-  const scope = "AND (?3 IS NULL OR i.rep_id=?3)";
+  // Optional filters: shop, payment status (paid / partial / unpaid), product category.
+  const customerId = c.req.query("customerId") || null,
+    payStatus = ["paid", "partial", "unpaid"].includes(c.req.query("paymentStatus") || "") ? c.req.query("paymentStatus")! : null,
+    categoryId = c.req.query("categoryId") || null;
+  const scope = `AND (?3 IS NULL OR i.rep_id=?3) AND (?4 IS NULL OR i.customer_id=?4)
+    AND (?5 IS NULL OR (?5='paid' AND i.paid_cents>=i.total_cents) OR (?5='partial' AND i.paid_cents>0 AND i.paid_cents<i.total_cents) OR (?5='unpaid' AND i.paid_cents=0 AND i.total_cents>0))
+    AND (?6 IS NULL OR EXISTS(SELECT 1 FROM invoice_items x JOIN product_variants xv ON xv.id=x.variant_id JOIN products xp ON xp.id=xv.product_id WHERE x.invoice_id=i.id AND xp.category_id=?6))`;
 
   const [inv, items, pays, returns, freeIssues, voided, prev] = await Promise.all([
     db
@@ -59,15 +65,15 @@ routes.get("/sales-summary", async (c) => {
          FROM invoices i JOIN customers c ON c.id=i.customer_id LEFT JOIN users u ON u.id=i.rep_id
          WHERE i.status='posted' AND i.created_at>=?1 AND i.created_at<?2 ${scope} ORDER BY i.created_at LIMIT 5000`,
       )
-      .bind(from, to, repId)
+      .bind(from, to, repId, customerId, payStatus, categoryId)
       .all<Inv>(),
     db
       .prepare(
         `SELECT ii.price_type,ii.stock_multiplier,ii.invoice_id,ii.variant_id,pr.name AS product,v.label,ii.quantity,ii.unit_price_cents,ii.cost_cents,ii.line_cents,ii.item_discount_cents
          FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id JOIN product_variants v ON v.id=ii.variant_id JOIN products pr ON pr.id=v.product_id
-         WHERE i.status='posted' AND i.created_at>=?1 AND i.created_at<?2 ${scope} LIMIT 50000`,
+         WHERE i.status='posted' AND i.created_at>=?1 AND i.created_at<?2 ${scope} AND (?6 IS NULL OR pr.category_id=?6) LIMIT 50000`,
       )
-      .bind(from, to, repId)
+      .bind(from, to, repId, customerId, payStatus, categoryId)
       .all<Item>(),
     db
       .prepare(
@@ -75,27 +81,27 @@ routes.get("/sales-summary", async (c) => {
          FROM payments pay JOIN invoices i ON i.id=pay.invoice_id JOIN customers c ON c.id=i.customer_id
          WHERE pay.created_at>=?1 AND pay.created_at<?2 ${scope} ORDER BY pay.created_at LIMIT 5000`,
       )
-      .bind(from, to, repId)
+      .bind(from, to, repId, customerId, payStatus, categoryId)
       .all<{ id: string; created_at: string; amount_cents: number; method: string; number: string; invoice_at: string; shop_name: string }>(),
     db
       .prepare(
         `SELECT COUNT(*) AS n,COALESCE(SUM(cn.total_cents),0) AS total_cents FROM credit_notes cn JOIN invoices i ON i.id=cn.invoice_id
          WHERE cn.status='posted' AND cn.created_at>=?1 AND cn.created_at<?2 ${scope}`,
       )
-      .bind(from, to, repId)
+      .bind(from, to, repId, customerId, payStatus, categoryId)
       .first<{ n: number; total_cents: number }>(),
     db
       .prepare(
         `SELECT fi.customer_id,c.shop_name,pr.name AS product,v.label,fii.variant_id,fii.quantity
          FROM free_issues fi JOIN free_issue_items fii ON fii.free_issue_id=fi.id JOIN customers c ON c.id=fi.customer_id
          JOIN product_variants v ON v.id=fii.variant_id JOIN products pr ON pr.id=v.product_id
-         WHERE fi.status='confirmed' AND fi.created_at>=?1 AND fi.created_at<?2 AND (?3 IS NULL OR fi.rep_id=?3)`,
+         WHERE fi.status='confirmed' AND fi.created_at>=?1 AND fi.created_at<?2 AND (?3 IS NULL OR fi.rep_id=?3) AND (?4 IS NULL OR fi.customer_id=?4) AND (?5 IS NULL OR pr.category_id=?5)`,
       )
-      .bind(from, to, repId)
+      .bind(from, to, repId, customerId, categoryId)
       .all<{ customer_id: string; shop_name: string; product: string; label: string; variant_id: string; quantity: number }>(),
     db
       .prepare(`SELECT COUNT(*) AS n FROM invoices i WHERE i.status='cancelled' AND i.created_at>=?1 AND i.created_at<?2 ${scope}`)
-      .bind(from, to, repId)
+      .bind(from, to, repId, customerId, payStatus, categoryId)
       .first<{ n: number }>(),
     totalsOnly(db, new Date(startMs - days * DAY).toISOString(), from, !!p.admin, repId),
   ]);
@@ -228,6 +234,75 @@ routes.get("/sales-summary", async (c) => {
     reps: [...reps.values()].map((r) => ({ ...r, shops: r.shops.size })).sort((a, b) => b.totalCents - a.totalCents),
     byDay: [...byDay.values()].sort((a, b) => a.date.localeCompare(b.date)),
     payments: pays.results.slice(-300).reverse(),
+  });
+});
+
+/** Stock balance summary per product for a period: opening, received, transfers, sold, free, returns, adjustments, closing. */
+routes.get("/stock-summary", async (c) => {
+  const denied = await guard(c, "stock.view");
+  if (denied) return denied;
+  const p = current(c),
+    db = c.env.DB;
+  const fromD = c.req.query("from") || colomboDate(Date.now()),
+    toD = c.req.query("to") || fromD,
+    wh = c.req.query("warehouseId") || "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fromD) || !/^\d{4}-\d{2}-\d{2}$/.test(toD)) return c.json({ error: "Invalid date" }, 400);
+  const startMs = colomboStart(fromD),
+    endMs = colomboStart(toD) + DAY;
+  if (!(endMs > startMs) || (endMs - startMs) / DAY > MAX_DAYS) return c.json({ error: "Choose a period of 6 months or less" }, 400);
+  const from = new Date(startMs).toISOString(),
+    to = new Date(endMs).toISOString();
+  // Warehouses in scope: admin all (or one), rep only own stock locations.
+  const whs = (
+    await db.prepare("SELECT id,name FROM warehouses WHERE (?1=1 OR rep_id=?2) AND (?3='' OR id=?3)").bind(p.admin ? 1 : 0, p.id, wh).all<{ id: string; name: string }>()
+  ).results;
+  const ids = new Set(whs.map((w) => w.id));
+  if (!ids.size) return c.json({ from: fromD, to: toD, warehouses: [], rows: [] });
+  const [variants, balances, moves, billed] = await Promise.all([
+    db.prepare("SELECT v.id,p.name,p.sku,v.label,v.stock_multiplier,v.low_stock FROM product_variants v JOIN products p ON p.id=v.product_id WHERE p.active=1").all<{ id: string; name: string; sku: string; label: string; stock_multiplier: number; low_stock: number }>(),
+    db.prepare("SELECT warehouse_id,variant_id,quantity FROM stock_balances").all<{ warehouse_id: string; variant_id: string; quantity: number }>(),
+    db.prepare("SELECT variant_id,from_warehouse,to_warehouse,quantity,reason,created_at FROM stock_movements WHERE created_at>=? ORDER BY created_at LIMIT 100000").bind(from).all<{ variant_id: string; from_warehouse: string | null; to_warehouse: string | null; quantity: number; reason: string; created_at: string }>(),
+    db.prepare("SELECT ii.variant_id,i.warehouse_id,SUM(ii.quantity) AS q FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE i.status='posted' AND i.created_at>=? AND i.created_at<? GROUP BY ii.variant_id,i.warehouse_id").bind(from, to).all<{ variant_id: string; warehouse_id: string; q: number }>(),
+  ]);
+  type Row = { variantId: string; product: string; sku: string; label: string; multiplier: number; lowStock: number; current: number; opening: number; received: number; transferIn: number; transferOut: number; sold: number; billedQty: number; free: number; returns: number; adjustOut: number; consignment: number; closing: number };
+  const rows = new Map<string, Row>();
+  for (const v of variants.results)
+    rows.set(v.id, { variantId: v.id, product: v.name, sku: v.sku, label: v.label, multiplier: v.stock_multiplier || 1, lowStock: v.low_stock, current: 0, opening: 0, received: 0, transferIn: 0, transferOut: 0, sold: 0, billedQty: 0, free: 0, returns: 0, adjustOut: 0, consignment: 0, closing: 0 });
+  for (const b of balances.results) if (ids.has(b.warehouse_id) && rows.has(b.variant_id)) rows.get(b.variant_id)!.current += b.quantity;
+  const after = new Map<string, number>(); // net change after the period (to rebuild closing)
+  const since = new Map<string, number>(); // net change since period start (to rebuild opening)
+  const RETURN = new Set(["invoice_reversal", "customer_return", "route_return", "consignment_return"]);
+  for (const m of moves.results) {
+    const r = rows.get(m.variant_id);
+    if (!r) continue;
+    const inn = !!m.to_warehouse && ids.has(m.to_warehouse),
+      out = !!m.from_warehouse && ids.has(m.from_warehouse);
+    if (!inn && !out) continue;
+    const net = (inn ? m.quantity : 0) - (out ? m.quantity : 0);
+    since.set(m.variant_id, (since.get(m.variant_id) || 0) + net);
+    if (m.created_at >= to) {
+      after.set(m.variant_id, (after.get(m.variant_id) || 0) + net);
+      continue;
+    }
+    if (inn && out) continue; // moved between two of the selected locations
+    if (inn && m.from_warehouse) r.transferIn += m.quantity;
+    else if (out && m.to_warehouse) r.transferOut += m.quantity;
+    else if (inn) RETURN.has(m.reason) ? (r.returns += m.quantity) : (r.received += m.quantity);
+    else if (m.reason === "sale") r.sold += m.quantity;
+    else if (m.reason === "free_issue") r.free += m.quantity;
+    else if (m.reason.startsWith("consignment")) r.consignment += m.quantity;
+    else r.adjustOut += m.quantity;
+  }
+  for (const b of billed.results) if (ids.has(b.warehouse_id) && rows.has(b.variant_id)) rows.get(b.variant_id)!.billedQty += b.q;
+  for (const r of rows.values()) {
+    r.opening = r.current - (since.get(r.variantId) || 0);
+    r.closing = r.current - (after.get(r.variantId) || 0);
+  }
+  return c.json({
+    from: fromD,
+    to: toD,
+    warehouses: whs,
+    rows: [...rows.values()].filter((r) => r.opening || r.closing || r.received || r.sold || r.free || r.returns || r.transferIn || r.transferOut || r.adjustOut || r.current).sort((a, b) => a.sku.localeCompare(b.sku) || a.product.localeCompare(b.product)),
   });
 });
 

@@ -72,9 +72,22 @@ export function SalesSummary({ admin, reps }: { admin: boolean; reps: Array<{ id
   const [rep, setRep] = useState('');
   const [openShop, setOpenShop] = useState<string | null>(null);
   const [showPayments, setShowPayments] = useState(false);
+  const [view, setView] = useState<'sales' | 'stock'>('sales');
+  const [shop, setShop] = useState('');
+  const [category, setCategory] = useState('');
+  const [payStatus, setPayStatus] = useState('');
+  const cats = useQuery({ queryKey: ['categories'], queryFn: () => api<Array<{ id: string; name: string }>>('/categories') });
+  const shops = useQuery({ queryKey: ['customers'], queryFn: () => api<Array<{ id: string; shop_name: string }>>('/customers') });
+  const qs = `from=${from}&to=${to}${rep ? `&repId=${encodeURIComponent(rep)}` : ''}${shop ? `&customerId=${encodeURIComponent(shop)}` : ''}${category ? `&categoryId=${encodeURIComponent(category)}` : ''}${payStatus ? `&paymentStatus=${payStatus}` : ''}`;
   const q = useQuery({
-    queryKey: ['sales-summary', from, to, rep],
-    queryFn: () => api<Summary>(`/sales-summary?from=${from}&to=${to}${rep ? `&repId=${encodeURIComponent(rep)}` : ''}`),
+    queryKey: ['sales-summary', qs],
+    queryFn: () => api<Summary>(`/sales-summary?${qs}`),
+    enabled: view === 'sales',
+  });
+  const stock = useQuery({
+    queryKey: ['stock-summary', from, to],
+    queryFn: () => api<StockSummary>(`/stock-summary?from=${from}&to=${to}`),
+    enabled: view === 'stock',
   });
   const d = q.data;
   const single = from === to;
@@ -175,17 +188,50 @@ export function SalesSummary({ admin, reps }: { admin: boolean; reps: Array<{ id
               </select>
             </label>
           )}
-          <button type="button" className="secondary" onClick={downloadPdf} disabled={!d}>
+          {view === 'sales' && (
+            <>
+              <label>
+                Shop · කඩය
+                <select value={shop} onChange={(e) => setShop(e.target.value)}>
+                  <option value="">All · සියල්ල</option>
+                  {(shops.data || []).map((x) => <option key={x.id} value={x.id}>{x.shop_name}</option>)}
+                </select>
+              </label>
+              <label>
+                Category · වර්ගය
+                <select value={category} onChange={(e) => setCategory(e.target.value)}>
+                  <option value="">All · සියල්ල</option>
+                  {(cats.data || []).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                </select>
+              </label>
+              <label>
+                Payment · ගෙවීම
+                <select value={payStatus} onChange={(e) => setPayStatus(e.target.value)}>
+                  <option value="">All · සියල්ල</option>
+                  <option value="paid">Paid · ගෙවා ඇත</option>
+                  <option value="partial">Partial · කොටසක්</option>
+                  <option value="unpaid">Unpaid · ණය</option>
+                </select>
+              </label>
+            </>
+          )}
+          <button type="button" className="secondary" onClick={downloadPdf} disabled={!d || view !== 'sales'}>
             <Download size={15} /> PDF
           </button>
         </div>
         <p className="muted ss-period">{single ? nice(from) : `${nice(from)} – ${nice(to)} · ${d?.days ?? ''} days`}</p>
       </div>
 
-      {q.isLoading && <div className="panel muted">Loading… · පූරණය වෙමින්…</div>}
-      {q.error && <div className="error">{(q.error as Error).message}</div>}
+      <div className="tabs-inline" role="tablist">
+        <button type="button" className={view === 'sales' ? '' : 'secondary'} onClick={() => setView('sales')}>Sales · විකුණුම්</button>
+        <button type="button" className={view === 'stock' ? '' : 'secondary'} onClick={() => setView('stock')}>Stock balance · තොග ශේෂය</button>
+      </div>
 
-      {d && (
+      {view === 'stock' && <StockBalance q={stock} />}
+      {view === 'sales' && q.isLoading && <div className="panel muted">Loading… · පූරණය වෙමින්…</div>}
+      {view === 'sales' && q.error && <div className="error">{(q.error as Error).message}</div>}
+
+      {view === 'sales' && d && (
         <>
           <div className="ss-tiles">
             <Tile
@@ -332,5 +378,45 @@ export function SalesSummary({ admin, reps }: { admin: boolean; reps: Array<{ id
         </>
       )}
     </div>
+  );
+}
+
+type StockRow = { variantId: string; product: string; sku: string; label: string; multiplier: number; lowStock: number; current: number; opening: number; received: number; transferIn: number; transferOut: number; sold: number; billedQty: number; free: number; returns: number; adjustOut: number; consignment: number; closing: number };
+type StockSummary = { from: string; to: string; warehouses: Array<{ id: string; name: string }>; rows: StockRow[] };
+
+function StockBalance({ q }: { q: { data?: StockSummary; isLoading: boolean; error: unknown } }) {
+  if (q.isLoading) return <div className="panel muted">Loading… · පූරණය වෙමින්…</div>;
+  if (q.error) return <div className="error">{(q.error as Error).message}</div>;
+  const d = q.data;
+  if (!d) return null;
+  const sum = (k: keyof StockRow) => d.rows.reduce((a, r) => a + (Number(r[k]) || 0), 0);
+  return (
+    <section className="panel">
+      <h3>Stock balance · තොග ශේෂය</h3>
+      <p className="muted small">Counted in stock units (packets). Items marked ×10 use 10 stock units per sale. Locations: {d.warehouses.map((w) => w.name).join(', ') || '—'}</p>
+      <div className="table-scroll">
+        <table className="data-table ss-table">
+          <thead>
+            <tr><th>Product</th><th>Opening</th><th>Received</th><th>Transfer in</th><th>Transfer out</th><th>Sold</th><th>Free</th><th>Returns</th><th>Adjust / other out</th><th>Closing</th><th>Now</th></tr>
+          </thead>
+          <tbody>
+            {d.rows.map((r) => (
+              <tr key={r.variantId} className={r.closing <= r.lowStock ? 'warn-row' : ''}>
+                <td><b>{r.product}</b><br /><span className="muted small">{r.sku} · {r.label}{r.multiplier > 1 ? ` · ×${r.multiplier}` : ''}</span></td>
+                <td>{r.opening}</td><td>{r.received || ''}</td><td>{r.transferIn || ''}</td><td>{r.transferOut || ''}</td>
+                <td>{r.sold || ''}</td><td>{r.free || ''}</td><td>{r.returns || ''}</td><td>{r.adjustOut + r.consignment || ''}</td>
+                <td><b>{r.closing}</b></td><td>{r.current}</td>
+              </tr>
+            ))}
+            {!d.rows.length && <tr><td colSpan={11} className="muted">No stock movement in this period.</td></tr>}
+          </tbody>
+          {!!d.rows.length && (
+            <tfoot>
+              <tr><th>Total</th><th>{sum('opening')}</th><th>{sum('received')}</th><th>{sum('transferIn')}</th><th>{sum('transferOut')}</th><th>{sum('sold')}</th><th>{sum('free')}</th><th>{sum('returns')}</th><th>{sum('adjustOut') + sum('consignment')}</th><th>{sum('closing')}</th><th>{sum('current')}</th></tr>
+            </tfoot>
+          )}
+        </table>
+      </div>
+    </section>
   );
 }

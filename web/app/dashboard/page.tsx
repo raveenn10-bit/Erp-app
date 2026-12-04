@@ -103,6 +103,12 @@ type Summary = {
   activeShops: number;
   activeReps: number;
   lowStock: number;
+  cashCollectedTodayCents?: number;
+  specialCustomers?: number;
+  upcomingCreditCents?: number;
+  upcomingCreditCount?: number;
+  overdueCount?: number;
+  availableStockUnits?: number;
 };
 type Product = {
   id: string;
@@ -528,6 +534,7 @@ function Workspace() {
               stocks={stocks.data || []}
               onPosted={setInvoiceId}
               userId={user.id}
+              admin={!!user.admin}
             />
           )}
           {tab === "Special Customers" && (user.admin || user.role_id === "sales_rep") && (
@@ -1122,16 +1129,24 @@ function Overview({
       ];
   const minis = admin
     ? [
+        { title: "Cash collected today", value: money(s?.cashCollectedTodayCents || 0), icon: Wallet },
         { title: "Total invoiced", value: money(s?.totalSalesCents || 0), icon: BarChart3 },
-        { title: "Overdue credit", value: money(s?.overdueCents || 0), icon: Bell, tone: "danger" },
+        { title: `Overdue credit${s?.overdueCount ? ` (${s.overdueCount})` : ""}`, value: money(s?.overdueCents || 0), icon: Bell, tone: "danger" },
+        { title: `Due in 7 days${s?.upcomingCreditCount ? ` (${s.upcomingCreditCount})` : ""}`, value: money(s?.upcomingCreditCents || 0), icon: Bell, tone: "alert" },
         { title: "Active shops", value: s?.activeShops || 0, icon: ShoppingBag },
+        { title: "Special customers", value: s?.specialCustomers || 0, icon: ShoppingBag },
         { title: "Active reps", value: s?.activeReps || 0, icon: Users },
+        { title: "Available stock (units)", value: (s?.availableStockUnits || 0).toLocaleString("en-LK"), icon: Box },
         { title: "Low stock", value: s?.lowStock || 0, icon: Box, tone: "alert", wide: true },
       ]
     : [
+        { title: "Cash collected today", value: money(s?.cashCollectedTodayCents || 0), icon: Wallet },
         { title: "Total invoiced", value: money(s?.totalSalesCents || 0), icon: BarChart3 },
-        { title: "Overdue credit", value: money(s?.overdueCents || 0), icon: Bell, tone: "danger" },
+        { title: `Overdue credit${s?.overdueCount ? ` (${s.overdueCount})` : ""}`, value: money(s?.overdueCents || 0), icon: Bell, tone: "danger" },
+        { title: `Due in 7 days${s?.upcomingCreditCount ? ` (${s.upcomingCreditCount})` : ""}`, value: money(s?.upcomingCreditCents || 0), icon: Bell, tone: "alert" },
         { title: "My customers", value: s?.activeShops || 0, icon: ShoppingBag },
+        { title: "Special customers", value: s?.specialCustomers || 0, icon: ShoppingBag },
+        { title: "My stock (units)", value: (s?.availableStockUnits || 0).toLocaleString("en-LK"), icon: Box },
         { title: "Low stock", value: s?.lowStock || 0, icon: Box, tone: "alert" },
       ];
   const hero = admin

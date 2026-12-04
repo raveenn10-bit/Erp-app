@@ -583,18 +583,20 @@ export function CustomerAdminActions({ c, reps }: { c: CustomerRow; reps: Array<
   );
 }
 
-/** Admin: delete a wrongly recorded payment (invoice balance goes back up). */
+/** Admin: reverse a wrongly recorded payment (kept in payment_reversals; invoice balance goes back up). */
 export function PaymentDeleteButton({ id }: { id: string }) {
   const client = useQueryClient();
   return (
     <ConfirmButton
       small
-      label={<Trash2 size={13} aria-label="Delete payment" />}
-      confirmLabel="Delete"
+      label={<Trash2 size={13} aria-label="Reverse payment" />}
+      confirmLabel="Reverse"
       onConfirm={async () => {
+        const reason = typeof window !== "undefined" ? window.prompt("Reason for reversing this payment? · හේතුව", "Wrong entry") : "Wrong entry";
+        if (reason === null) return;
         try {
-          await api(`/payments/${id}`, { method: "DELETE" });
-          toast("Payment deleted — invoice balance updated");
+          await api(`/payments/${id}`, { method: "DELETE", body: JSON.stringify({ reason: reason || "Wrong entry" }) });
+          toast("Payment reversed — kept in history, invoice balance updated");
           await client.invalidateQueries();
         } catch (e) {
           toast((e as Error).message);

@@ -4,7 +4,7 @@
 // an "edit" is void + a new invoice in the same transaction. Everything is audited.
 import { Hono } from "hono";
 import { z } from "zod";
-import { audit, current, now, uuid, type Env } from "./security";
+import { audit, current, guard, now, uuid, type Env } from "./security";
 
 const routes = new Hono<Env>();
 const safe = z.string().trim().min(1).max(180);
@@ -365,17 +365,46 @@ routes.delete("/payments/:id", async (c) => {
   const db = c.env.DB,
     id = c.req.param("id");
   const pay = await db
-    .prepare("SELECT p.id,p.invoice_id,p.amount_cents,p.method,p.created_at,i.number,i.status,i.paid_cents FROM payments p JOIN invoices i ON i.id=p.invoice_id WHERE p.id=?")
+    .prepare("SELECT p.id,p.invoice_id,p.amount_cents,p.method,p.created_at,p.created_by,i.number,i.status,i.paid_cents FROM payments p JOIN invoices i ON i.id=p.invoice_id WHERE p.id=?")
     .bind(id)
-    .first<{ invoice_id: string; amount_cents: number; number: string; status: string; paid_cents: number }>();
+    .first<{ invoice_id: string; amount_cents: number; method: string; created_at: string; created_by: string; number: string; status: string; paid_cents: number }>();
   if (!pay) return c.json({ error: "Payment not found" }, 404);
-  const result = await db.batch([
-    db.prepare("UPDATE invoices SET paid_cents=paid_cents-? WHERE id=? AND paid_cents>=?").bind(pay.amount_cents, pay.invoice_id, pay.amount_cents),
-    db.prepare("DELETE FROM payments WHERE id=? AND EXISTS(SELECT 1 FROM invoices WHERE id=? AND paid_cents>=0)").bind(id, pay.invoice_id),
-  ]);
-  if (!result[0].meta.changes) return c.json({ error: "Invoice balance doesn't match this payment — not removed." }, 409);
-  await audit(db, p.id, "payment.deleted", id, JSON.stringify(pay));
+  const reason = String((await c.req.json().catch(() => ({})))?.reason || c.req.query("reason") || "Reversed by admin").slice(0, 300);
+  if (pay.paid_cents < pay.amount_cents) return c.json({ error: "Invoice balance doesn't match this payment — not removed." }, 409);
+  const rid = uuid();
+  // One transaction: keep the history row, lower the invoice's paid amount, remove the payment.
+  try {
+    await db.batch([
+      db
+        .prepare("INSERT INTO payment_reversals(id,payment_id,invoice_id,amount_cents,method,received_by,received_at,reversed_by,reason,reversed_at) SELECT ?,id,invoice_id,amount_cents,method,created_by,created_at,?,?,? FROM payments WHERE id=?")
+        .bind(rid, p.id, reason, now(), id),
+      db.prepare("UPDATE invoices SET paid_cents=paid_cents-? WHERE id=? AND EXISTS(SELECT 1 FROM payment_reversals WHERE id=?)").bind(pay.amount_cents, pay.invoice_id, rid),
+      db.prepare("DELETE FROM payments WHERE id=? AND EXISTS(SELECT 1 FROM payment_reversals WHERE id=?)").bind(id, rid),
+    ]);
+  } catch (e) {
+    if (!/no such table/i.test(String(e))) throw e;
+    // Before migration 0012 is applied: the audit log below still keeps the full payment record.
+    const r = await db.batch([
+      db.prepare("UPDATE invoices SET paid_cents=paid_cents-? WHERE id=? AND paid_cents>=?").bind(pay.amount_cents, pay.invoice_id, pay.amount_cents),
+      db.prepare("DELETE FROM payments WHERE id=? AND EXISTS(SELECT 1 FROM invoices WHERE id=? AND paid_cents>=0)").bind(id, pay.invoice_id),
+    ]);
+    if (!r[0].meta.changes) return c.json({ error: "Invoice balance doesn't match this payment — not removed." }, 409);
+  }
+  await audit(db, p.id, "payment.reversed", id, JSON.stringify({ ...pay, reason }));
   return c.json({ ok: true });
+});
+
+routes.get("/invoices/:id/payment-reversals", async (c) => {
+  const denied = await guard(c, "payments.view");
+  if (denied) return denied;
+  const rows = await c.env.DB.prepare("SELECT r.*,u.name AS reversed_by_name FROM payment_reversals r LEFT JOIN users u ON u.id=r.reversed_by WHERE r.invoice_id=? ORDER BY r.reversed_at DESC").bind(c.req.param("id")).all().catch(() => ({ results: [] }));
+  return c.json(rows.results);
+});
+routes.get("/customers/:id/payment-reversals", async (c) => {
+  const denied = await guard(c, "payments.view");
+  if (denied) return denied;
+  const rows = await c.env.DB.prepare("SELECT r.*,i.number,u.name AS reversed_by_name FROM payment_reversals r JOIN invoices i ON i.id=r.invoice_id LEFT JOIN users u ON u.id=r.reversed_by WHERE i.customer_id=? ORDER BY r.reversed_at DESC LIMIT 200").bind(c.req.param("id")).all().catch(() => ({ results: [] }));
+  return c.json(rows.results);
 });
 
 /* ---------------------------------------------------------------- vehicles */

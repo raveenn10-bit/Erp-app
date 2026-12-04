@@ -38,7 +38,8 @@ function writeHeld(h: Held[]) {
   try { localStorage.setItem(HELD_KEY, JSON.stringify(h.slice(0, 20))); } catch { /* storage full */ }
 }
 
-export function Pos({ products, customers, stocks, onPosted, userId }: { products: PosProduct[]; customers: PosCustomer[]; stocks: Stock[]; onPosted: (id: string) => void; userId: string }) {
+export function Pos({ products, customers, stocks, onPosted, userId, admin = false }: { products: PosProduct[]; customers: PosCustomer[]; stocks: Stock[]; onPosted: (id: string) => void; userId: string; admin?: boolean }) {
+  const discountRule = useQuery({ queryKey: ['discount-policy'], queryFn: () => api<{ repDiscountAllowed: boolean; repMaxPercent: number }>('/discount-policy') });
   const client = useQueryClient();
   const printSettings = useQuery({ queryKey: ['print-settings'], queryFn: () => api<{ freeIssueRules?: FreeIssueRule[] | null }>('/billing/print-settings') });
   const packages = useQuery({ queryKey: ['pricing-packages'], queryFn: () => api<Array<{ id: string; name: string; active: number; prices: Array<{ variantId: string; priceCents: number }> }>>('/pricing-packages') });
@@ -277,8 +278,11 @@ export function Pos({ products, customers, stocks, onPosted, userId }: { product
         <label className="pos-label"><Tag size={14} /> Discount · වට්ටම{special && customer?.special_discount_type !== 'none' ? ' (special customer)' : ''}</label>
         <div className="pos-row">
           <select value={discType} onChange={(e) => setDiscType(e.target.value as 'fixed' | 'percent')} aria-label="Discount type"><option value="fixed">Rs</option><option value="percent">%</option></select>
-          <input inputMode="decimal" placeholder="0" value={discValue} onChange={(e) => setDiscValue(e.target.value.replace(/[^\d.]/g, ''))} aria-label="Discount" />
+          <input inputMode="decimal" placeholder="0" value={discValue} disabled={!admin && discountRule.data?.repDiscountAllowed === false && !(special && customer?.special_discount_type !== 'none')} onChange={(e) => setDiscValue(e.target.value.replace(/[^\d.]/g, ''))} aria-label="Discount" />
         </div>
+        {!admin && discountRule.data && (
+          <p className="muted small">{discountRule.data.repDiscountAllowed ? `Max discount for reps: ${discountRule.data.repMaxPercent}%` : 'Discounts need admin approval (special customers keep their saved discount).'}</p>
+        )}
       </section>
 
       <div className="pos-totals">

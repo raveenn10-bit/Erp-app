@@ -814,6 +814,10 @@ app.post("/api/stock/adjust", async (c) => {
     id = uuid(),
     from = d.delta < 0 ? d.warehouseId : null,
     to = d.delta > 0 ? d.warehouseId : null;
+  if (d.delta < 0) {
+    const have = await db.prepare("SELECT quantity FROM stock_balances WHERE warehouse_id=? AND variant_id=?").bind(d.warehouseId, d.variantId).first<number>("quantity");
+    if ((have ?? 0) < -d.delta) return c.json({ error: `Not enough stock to remove ${-d.delta} (have ${have ?? 0})` }, 400);
+  }
   await db.batch([
     db
       .prepare("INSERT INTO stock_movements VALUES(?,?,?,?,?,?,?,?)")
@@ -827,11 +831,12 @@ app.post("/api/stock/adjust", async (c) => {
         null,
         now(),
       ),
-    db
-      .prepare(
-        "INSERT INTO stock_balances VALUES(?,?,?) ON CONFLICT(warehouse_id,variant_id) DO UPDATE SET quantity=quantity+excluded.quantity",
-      )
-      .bind(d.warehouseId, d.variantId, d.delta),
+    // Reducing stock: plain UPDATE (an upsert with a negative value trips the quantity>=0 check).
+    d.delta < 0
+      ? db.prepare("UPDATE stock_balances SET quantity=quantity+? WHERE warehouse_id=? AND variant_id=?").bind(d.delta, d.warehouseId, d.variantId)
+      : db
+          .prepare("INSERT INTO stock_balances VALUES(?,?,?) ON CONFLICT(warehouse_id,variant_id) DO UPDATE SET quantity=quantity+excluded.quantity")
+          .bind(d.warehouseId, d.variantId, d.delta),
   ]);
   await audit(db, current(c).id, "stock.adjusted", id);
   return c.json({ id }, 201);
@@ -1247,7 +1252,21 @@ app.get("/api/dashboard", async (c) => {
         .bind(p.admin, p.id)
         .first(),
     ]);
+  const week = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Colombo" }).format(new Date(Date.now() + 7 * 864e5));
+  const [collected, special, upcoming, overdueN, stockUnits] = await Promise.all([
+    db.prepare(`SELECT COALESCE(SUM(pay.amount_cents),0) AS amount FROM payments pay JOIN invoices i ON i.id=pay.invoice_id WHERE pay.created_at>=? AND (?=1 OR i.rep_id=?)`).bind(start, p.admin, p.id).first<{ amount: number }>(),
+    db.prepare(p.admin ? "SELECT COUNT(*) AS count FROM customers WHERE active=1 AND is_special=1" : "SELECT COUNT(*) AS count FROM customer_assignments a JOIN customers c ON c.id=a.customer_id WHERE c.active=1 AND c.is_special=1 AND a.rep_id=?").bind(...args).first<{ count: number }>(),
+    db.prepare(`SELECT COUNT(*) AS count,COALESCE(SUM(total_cents-paid_cents),0) AS amount FROM invoices WHERE status='posted' AND total_cents>paid_cents AND due_at>=? AND due_at<=? AND ${scope}`).bind(localDay, week, ...args).first<{ count: number; amount: number }>(),
+    db.prepare(`SELECT COUNT(*) AS count FROM invoices WHERE status='posted' AND total_cents>paid_cents AND due_at<? AND ${scope}`).bind(localDay, ...args).first<{ count: number }>(),
+    db.prepare(`SELECT COALESCE(SUM(b.quantity),0) AS units FROM stock_balances b JOIN warehouses w ON w.id=b.warehouse_id WHERE (?=1 OR w.rep_id=?)`).bind(p.admin, p.id).first<{ units: number }>(),
+  ]);
   return c.json({
+    cashCollectedTodayCents: collected?.amount ?? 0,
+    specialCustomers: special?.count ?? 0,
+    upcomingCreditCents: upcoming?.amount ?? 0,
+    upcomingCreditCount: upcoming?.count ?? 0,
+    overdueCount: overdueN?.count ?? 0,
+    availableStockUnits: stockUnits?.units ?? 0,
     totalSalesCents: (sales as any)?.amount ?? 0,
     todaySalesCents: (today as any)?.amount ?? 0,
     monthlySalesCents: (monthly as any)?.amount ?? 0,
@@ -1501,6 +1520,8 @@ app.post("/api/credit-notes", async (c) => {
       stmts.push(db.prepare(
         "INSERT INTO stock_balances VALUES('main',?,?) ON CONFLICT(warehouse_id,variant_id) DO UPDATE SET quantity=quantity+excluded.quantity"
       ).bind(item.variantId, item.quantity * mult));
+      // Log the return so stock reports can show it (balance above is the source of truth).
+      stmts.push(db.prepare("INSERT INTO stock_movements(id,variant_id,from_warehouse,to_warehouse,quantity,reason,reference_id,created_at) VALUES(?,?,NULL,'main',?,'customer_return',?,?)").bind(uuid(), item.variantId, item.quantity * mult, id, now()));
     }
   }
   await db.batch(stmts);

@@ -2,7 +2,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { audit, current, guard, now, permission, uuid, type Env } from "./security";
-import { creditPolicy, DEFAULT_CREDIT_POLICY } from "./distribution";
+import { creditPolicy, DEFAULT_CREDIT_POLICY, discountPolicy } from "./distribution";
 
 const routes = new Hono<Env>();
 const safe = z.string().trim().min(1).max(120);
@@ -165,6 +165,18 @@ routes.put("/credit-policy", async (c) => {
   await c.env.DB.prepare("INSERT INTO system_settings(key,value) VALUES('credit_policy',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(JSON.stringify(v)).run();
   await audit(c.env.DB, p.id, "settings.credit_policy", "credit_policy", JSON.stringify(v));
   return c.json(v);
+});
+
+/** How much bill discount sales reps may give (admin is never limited). */
+routes.get("/discount-policy", async (c) => c.json(await discountPolicy(c.env.DB)));
+routes.put("/discount-policy", async (c) => {
+  const p = current(c);
+  if (!p.admin) return c.json({ error: "Admin only" }, 403);
+  const parsed = z.object({ repDiscountAllowed: z.boolean(), repMaxPercent: z.number().min(0).max(100) }).safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: "Check the discount rule" }, 400);
+  await c.env.DB.prepare("INSERT INTO system_settings(key,value) VALUES('discount_policy',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(JSON.stringify(parsed.data)).run();
+  await audit(c.env.DB, p.id, "settings.discount_policy", "discount_policy", JSON.stringify(parsed.data));
+  return c.json(parsed.data);
 });
 
 export default routes;
