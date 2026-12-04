@@ -38,6 +38,8 @@ function writeHeld(h: Held[]) {
   try { localStorage.setItem(HELD_KEY, JSON.stringify(h.slice(0, 20))); } catch { /* storage full */ }
 }
 
+const CAT_COLORS = ['#1f7a4d', '#2563eb', '#d97706', '#7c3aed', '#0891b2', '#db2777', '#b8860b', '#16a34a', '#dc2626', '#4f46e5'];
+
 export function Pos({ products, customers, stocks, onPosted, userId, admin = false }: { products: PosProduct[]; customers: PosCustomer[]; stocks: Stock[]; onPosted: (id: string) => void; userId: string; admin?: boolean }) {
   const discountRule = useQuery({ queryKey: ['discount-policy'], queryFn: () => api<{ repDiscountAllowed: boolean; repMaxPercent: number }>('/discount-policy') });
   const client = useQueryClient();
@@ -289,13 +291,15 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
         <div><span>Subtotal</span><b>{money(calc.subtotal)}</b></div>
         {calc.discount > 0 && <div className="disc"><span>Discount</span><b>− {money(calc.discount)}</b></div>}
         <div className="grand"><span>Total · මුළු</span><b>{money(calc.total)}</b></div>
+        {calc.total > 0 && <div className="cash"><span>Cash now · මුදල්</span><b>{money(paid)}</b></div>}
+        {calc.total > 0 && balance > 0 && <div className="credit"><span>Credit · ණය</span><b>{money(balance)}</b></div>}
       </div>
 
       <section className="pos-sec pos-sec-pay">
         <div className="pos-paymodes" role="radiogroup" aria-label="Payment">
-          <button type="button" role="radio" aria-checked={payMode === 'cash'} className={payMode === 'cash' ? 'on' : ''} onClick={() => setPayMode('cash')}><Banknote size={15} />Full cash</button>
-          <button type="button" role="radio" aria-checked={payMode === 'partial'} className={payMode === 'partial' ? 'on' : ''} disabled={!customer?.credit_days} onClick={() => setPayMode('partial')}><CreditCard size={15} />Cash + credit</button>
-          <button type="button" role="radio" aria-checked={payMode === 'credit'} className={payMode === 'credit' ? 'on' : ''} disabled={!customer?.credit_days || !fullCreditOk} onClick={() => setPayMode('credit')}><CreditCard size={15} />Full credit</button>
+          <button type="button" role="radio" aria-checked={payMode === 'cash'} className={`pm-cash ${payMode === 'cash' ? 'on' : ''}`} onClick={() => setPayMode('cash')}><Banknote size={15} />Full cash</button>
+          <button type="button" role="radio" aria-checked={payMode === 'partial'} className={`pm-partial ${payMode === 'partial' ? 'on' : ''}`} disabled={!customer?.credit_days} onClick={() => setPayMode('partial')}><CreditCard size={15} />Cash + credit</button>
+          <button type="button" role="radio" aria-checked={payMode === 'credit'} className={`pm-credit ${payMode === 'credit' ? 'on' : ''}`} disabled={!customer?.credit_days || !fullCreditOk} onClick={() => setPayMode('credit')}><CreditCard size={15} />Full credit</button>
         </div>
         {payMode !== 'credit' && (
           <div className="pos-row">
@@ -353,11 +357,11 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
           </div>
         </div>
         <div className="pos-cats" role="tablist" aria-label="Categories">
-          {categories.map((c) => {
+          {categories.map((c, ci) => {
             const items = products.filter((p) => c === 'All' || (p.category || 'Other') === c);
             const inStock = items.filter((p) => (stockOf.get(p.variant_id) ?? 0) > 0).length;
             return (
-              <button type="button" key={c} role="tab" aria-selected={cat === c} className={cat === c ? 'on' : ''} onClick={() => setCat(c)}>
+              <button type="button" key={c} role="tab" aria-selected={cat === c} className={cat === c ? 'on' : ''} style={{ '--cc': CAT_COLORS[ci % CAT_COLORS.length] } as React.CSSProperties} onClick={() => setCat(c)}>
                 <span className="pos-cat-icon"><Package size={16} /></span>
                 <span><b>{c === 'All' ? 'All products' : c}</b><small>{items.length} items · {inStock} in stock</small></span>
               </button>

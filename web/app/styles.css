@@ -1445,3 +1445,60 @@ tr.voided td { opacity: .55; text-decoration: line-through; }
 .tabs-inline { display: flex; gap: 8px; margin: 4px 0 12px; flex-wrap: wrap; }
 .table-scroll { overflow-x: auto; }
 .warn-row td { background: color-mix(in srgb, #f59e0b 10%, transparent); }
+
+/* ---- POS v2: colourful sections, 4-column products with the bill on the side (tablet + desktop) ---- */
+.pos-cats button { --cc: var(--pos-green); border-color: color-mix(in srgb, var(--cc) 30%, var(--brand-border)); }
+.pos-cats .pos-cat-icon { background: color-mix(in srgb, var(--cc) 14%, #fff); color: var(--cc); }
+.pos-cats button.on { border-color: var(--cc); background: color-mix(in srgb, var(--cc) 10%, #fff); color: var(--cc); }
+.pos-cats button.on .pos-cat-icon { background: var(--cc); color: #fff; }
+.pos-sec-customer { background: #eef4ff; } .pos-sec-discount { background: #fff6e8; } .pos-sec-free { background: #f5f0ff; } .pos-sec-pay { background: #eaf7f5; }
+.pos-sec-customer .pos-label { color: var(--pos-blue); } .pos-sec-discount .pos-label { color: var(--pos-orange); } .pos-sec-free .pos-label { color: var(--pos-purple); } .pos-sec-pay .pos-label { color: var(--pos-teal); }
+.pos-paymodes button.pm-cash.on { background: #16a34a; } .pos-paymodes button.pm-partial.on { background: var(--pos-orange); } .pos-paymodes button.pm-credit.on { background: var(--pos-red); }
+.pos-totals { gap: 6px; padding: 0; }
+.pos-totals > div { padding: 8px 12px; border-radius: 10px; background: #f4f7f6; align-items: center; }
+.pos-totals .disc { background: #fff1de; color: #b45309; }
+.pos-totals .grand { background: var(--pos-teal); color: #fff; border: 0; margin: 0; padding: 10px 12px; font-size: 19px; }
+.pos-totals .cash { background: #e7f8ec; color: #15803d; font-weight: 700; }
+.pos-totals .credit { background: #fdecea; color: var(--pos-red); font-weight: 800; }
+.pos-card-price b { color: #15803d; }
+.pos-card-stock { color: #2563eb; } .pos-card-stock.none { color: var(--pos-red); }
+
+/* Tablet (600–860px, e.g. Galaxy Tab portrait): products 4 across, bill always visible on the right. */
+@media (min-width: 600px) and (max-width: 860px) {
+  .pos { grid-template-columns: minmax(0, 1fr) 290px; gap: 10px; padding-bottom: 0; }
+  .pos-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .pos-card { border-radius: 12px; }
+  .pos-card-img { padding: 4px; }
+  .pos-card-body { padding: 6px 6px 8px; gap: 2px; }
+  .pos-card-name { font-size: 11.5px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .pos-card-pack, .pos-card-stock { font-size: 10.5px; }
+  .pos-card-price b { font-size: 13px; } .pos-card-price small { display: none; }
+  .pos-stepper.sm { grid-template-columns: 28px 1fr 28px; } .pos-stepper.sm button { min-height: 32px; }
+  .pos-cats button { min-width: 0; padding: 8px 10px 8px 8px; } .pos-cat-icon { width: 26px; height: 26px; }
+  .pos-cart-wrap, .pos-cart-wrap.open { position: sticky; top: 76px; inset: auto; display: block; background: none; z-index: auto; }
+  .pos-cart { position: static; max-height: calc(100vh - 76px - 100px); border-radius: 14px; padding: 10px; gap: 9px; }
+  .pos-sheet-close, .pos-mobile-bar { display: none !important; }
+  .pos-sec { padding: 8px; }
+  .pos-cart { grid-template-columns: minmax(0, 1fr); overflow-x: hidden; }
+  .pos-cart > *, .pos-sec > *, .pos-line > * { min-width: 0; }
+  .pos-row > input, .pos-row > select { flex: 1 1 0; min-width: 0; width: 100%; }
+  .pos-row { flex-wrap: nowrap; }
+  .pos-paymodes button { font-size: 10.5px; padding: 6px 2px; flex-direction: column; gap: 2px; min-width: 0; }
+  .pos-line { padding: 8px; } .pos-line .pos-stepper { grid-template-columns: 30px 40px 30px; }
+  .pos-actions { grid-template-columns: 1fr 1fr; } .pos-actions > :last-child { grid-column: 1 / -1; }
+  .pos-card-pack { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pos-card-body { min-width: 0; } .pos-stepper.sm { width: 100%; grid-template-columns: 26px minmax(0, 1fr) 26px; }
+  .pos-totals .grand { font-size: 17px; }
+}
+/* Desktop: 4 product columns next to the bill. */
+@media (min-width: 861px) { .pos-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (min-width: 1500px) { .pos-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+/* Phone: 2 bigger cards, bill opens from the green bar. */
+@media (max-width: 599px) { .pos-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* Keep every POS box inside its column on all screen sizes. */
+.pos-cart { grid-template-columns: minmax(0, 1fr); overflow-x: hidden; }
+.pos-cart > *, .pos-sec > *, .pos-line > *, .pos-card-body, .pos-card > * { min-width: 0; }
+.pos-card-pack { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pos-card-name { overflow-wrap: anywhere; }
+.pos-stepper.sm { width: 100%; grid-template-columns: 30px minmax(0, 1fr) 30px; }
+.pos-row > input, .pos-row > select { min-width: 0; }
