@@ -1,6 +1,7 @@
 "use client";
 // Admin-only record management: delete (void) / edit invoices, edit / delete
 // products, edit / clear stock lines. All checks are repeated on the server.
+import { AreaPicker } from "./area-picker";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -485,7 +486,7 @@ export function StockAdminActions({
 
 type CustomerRow = {
   id: string; shop_name: string; owner_name: string; phone?: string; whatsapp?: string; address?: string; location?: string;
-  type: string; credit_days: number; credit_limit_cents: number;
+  type: string; credit_days: number; credit_limit_cents: number; area_id?: string | null;
 };
 
 function CustomerEditDialog({ c, reps, onClose }: { c: CustomerRow; reps: Array<{ id: string; name: string }>; onClose: () => void }) {
@@ -506,6 +507,7 @@ function CustomerEditDialog({ c, reps, onClose }: { c: CustomerRow; reps: Array<
           shopName: g("shopName"), ownerName: g("ownerName"), phone: g("phone"), whatsapp: g("whatsapp"),
           address: g("address"), location: g("location"), type: g("type"),
           creditLimitCents: toCents(g("creditLimit")), creditDays: Math.min(45, Math.max(0, Math.round(Number(g("creditDays")) || 0))),
+          areaId: g("areaId") || null,
         }),
       });
       await api(`/customers/${c.id}/reps`, { method: "PUT", body: JSON.stringify({ repIds: f.getAll("reps").map(String) }) });
@@ -529,6 +531,7 @@ function CustomerEditDialog({ c, reps, onClose }: { c: CustomerRow; reps: Array<
           <label>WhatsApp<input name="whatsapp" defaultValue={c.whatsapp || ""} /></label>
           <label>Address<input name="address" defaultValue={c.address || ""} /></label>
           <label>Area / location<input name="location" defaultValue={c.location || ""} /></label>
+          <AreaPicker defaultValue={c.area_id} />
           <label>Type<select name="type" defaultValue={c.type}><option value="wholesale">Wholesale</option><option value="retail">Retail</option></select></label>
           <label>Credit limit (Rs.)<input name="creditLimit" type="number" min="0" step="0.01" defaultValue={rs(c.credit_limit_cents || 0)} /></label>
           <label>Credit days (0–45)<input name="creditDays" type="number" min="0" max="45" defaultValue={c.credit_days || 0} /></label>

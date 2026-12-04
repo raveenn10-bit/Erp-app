@@ -18,7 +18,7 @@ export type PosProduct = {
 };
 export type PosCustomer = {
   id: string; shop_name: string; owner_name?: string; address?: string; phone?: string; credit_days: number; credit_limit_cents?: number;
-  is_special?: number; pricing_package_id?: string | null; special_discount_type?: 'none' | 'percent' | 'fixed'; special_discount_value?: number; allow_full_credit?: number | null;
+  is_special?: number; pricing_package_id?: string | null; special_discount_type?: 'none' | 'percent' | 'fixed'; special_discount_value?: number; allow_full_credit?: number | null; area_name?: string | null;
 };
 type Stock = { warehouse_id: string; warehouse: string; variant_id: string; quantity: number };
 type Mode = 'wholesale' | 'retail' | 'special';
@@ -226,7 +226,7 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
 
   const custList = useMemo(() => {
     const s = custSearch.trim().toLowerCase();
-    return customers.filter((c) => !s || `${c.shop_name} ${c.owner_name || ''} ${c.phone || ''}`.toLowerCase().includes(s)).slice(0, 200);
+    return customers.filter((c) => !s || `${c.shop_name} ${c.owner_name || ''} ${c.phone || ''} ${c.area_name || ''}`.toLowerCase().includes(s)).slice(0, 200);
   }, [customers, custSearch]);
 
   const cartPanel = (
@@ -242,11 +242,12 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
         <input className="pos-cust-search" placeholder="Search shop / owner / phone…" value={custSearch} onChange={(e) => setCustSearch(e.target.value)} />
         <select value={customerId} onChange={(e) => setCustomer(e.target.value)} aria-label="Shop">
           <option value="">Select a shop · කඩය තෝරන්න</option>
-          {custList.map((c) => <option key={c.id} value={c.id}>{c.is_special ? '★ ' : ''}{c.shop_name}{c.owner_name ? ` — ${c.owner_name}` : ''}</option>)}
+          {custList.map((c) => <option key={c.id} value={c.id}>{c.is_special ? '★ ' : ''}{c.shop_name}{c.owner_name ? ` — ${c.owner_name}` : ''}{c.area_name ? ` · ${c.area_name}` : ''}</option>)}
         </select>
         {customer && (
           <div className="pos-cust-info">
             {special && <span className="pos-badge gold"><Crown size={12} /> Special Customer{pack ? ` · ${pack.name}` : ' · no package'}</span>}
+            <span className="area-badge">📍 {customer.area_name || 'No route'}</span>
             <span className="muted">{customer.credit_days ? `Credit ${customer.credit_days} days` : 'Cash only (no credit)'}</span>
           </div>
         )}

@@ -64,6 +64,7 @@ import type { InvoiceDetail } from "@/lib/invoice/model";
 import { DutyPanel } from "@/components/duty-panel";
 import { LiveTracking } from "@/components/live-tracking";
 import { SalesSummary } from "@/components/sales-summary";
+import { AreaManager, AreaPicker, useAreas } from "@/components/area-picker";
 import { Pos, productImage } from "@/components/pos";
 import { SpecialCustomers } from "@/components/special-customers";
 import { endDutyForLogout, initTracking } from "@/lib/tracking";
@@ -124,6 +125,8 @@ type Product = {
   low_stock: number;
 };
 type Customer = {
+  area_id?: string | null;
+  area_name?: string | null;
   id: string;
   shop_name: string;
   owner_name: string;
@@ -253,6 +256,20 @@ function Workspace() {
     queryFn: () => api<Customer[]>("/customers"),
     enabled: !!user,
   });
+  const areaList = useAreas();
+  const [custSearch, setCustSearch] = useState("");
+  const [custArea, setCustArea] = useState("");
+  // Shops filtered by search / route and grouped under each route heading.
+  const groupedCustomers = useMemo(() => {
+    const q = custSearch.trim().toLowerCase();
+    const rows = (customers.data || []).filter((c) =>
+      (!custArea || (custArea === "-" ? !c.area_id : c.area_id === custArea)) &&
+      (!q || `${c.shop_name} ${c.owner_name} ${c.phone} ${c.area_name || ""}`.toLowerCase().includes(q)));
+    const groups = new Map<string, Customer[]>();
+    for (const c of rows) { const k = c.area_name || "No route"; groups.set(k, [...(groups.get(k) || []), c]); }
+    const keys = [...groups.keys()].sort((a, b) => (a === "No route" ? 1 : b === "No route" ? -1 : a.localeCompare(b)));
+    return keys.flatMap((k) => [{ group: k, count: groups.get(k)!.length }, ...groups.get(k)!.sort((a, b) => a.shop_name.localeCompare(b.shop_name))]) as Array<Customer | { group: string; count: number }>;
+  }, [customers.data, custSearch, custArea]);
   const stocks = useQuery({
     queryKey: ["stock"],
     queryFn: () => api<Stock[]>("/stock"),
@@ -610,11 +627,20 @@ function Workspace() {
                 subtitle="Customer records and assigned shops."
               />
               <div className="panel">
+                <div className="cust-filters">
+                  <input placeholder="Search shop, owner, phone…" value={custSearch} onChange={(e) => setCustSearch(e.target.value)} aria-label="Search shops" />
+                  <select value={custArea} onChange={(e) => setCustArea(e.target.value)} aria-label="Filter by route">
+                    <option value="">All routes · සියලු ප්‍රදේශ</option>
+                    <option value="-">No route</option>
+                    {(areaList.data || []).map((a) => <option key={a.id} value={a.id}>{a.name} ({a.customers})</option>)}
+                  </select>
+                </div>
                 <div className="table-wrap">
                   <table className="data-table">
                     <thead>
                       <tr>
                         <th>Shop</th>
+                        <th>Route</th>
                         <th>Owner</th>
                         <th>Phone</th>
                         <th>Type</th>
@@ -624,7 +650,9 @@ function Workspace() {
                       </tr>
                     </thead>
                     <tbody>
-                      {(customers.data || []).map((c) => (
+                      {groupedCustomers.map((c) => "group" in c ? (
+                        <tr key={`g-${c.group}`} className="area-group-row"><td colSpan={user.admin ? 8 : 7}>📍 {c.group} · {c.count} shops</td></tr>
+                      ) : (
                         <tr key={c.id} style={{ cursor: "pointer" }} onClick={() => setCustomerAccountId(c.id)}>
                           <td>
                             <button
@@ -635,9 +663,10 @@ function Workspace() {
                                 setCustomerAccountId(c.id);
                               }}
                             >
-                              <strong>{c.shop_name}</strong>
+                              <strong>{(c as Customer & { is_special?: number }).is_special ? "★ " : ""}{c.shop_name}</strong>
                             </button>
                           </td>
+                          <td>{c.area_name ? <span className="area-badge">{c.area_name}</span> : <span className="muted">—</span>}</td>
                           <td>{c.owner_name}</td>
                           <td>{c.phone || "—"}</td>
                           <td>
@@ -681,6 +710,7 @@ function Workspace() {
                   staff={staff.data || []}
                 />
               </FormPanel>
+              {user.admin && <AreaManager />}
             </>
           )}
           {tab === "Inventory" && (
@@ -1668,6 +1698,7 @@ function CustomerForm({
         : 0,
       creditDays: admin ? Number(d.creditDays || 0) : 0,
       repId: d.repId || undefined,
+      areaId: d.areaId || null,
     });
     e.currentTarget.reset();
   }
@@ -1698,6 +1729,7 @@ function CustomerForm({
           Location
           <input name="location" />
         </label>
+        <AreaPicker />
         <label>
           Customer type
           <select name="type">

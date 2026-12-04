@@ -5,6 +5,7 @@ import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, ChevronLeft, ChevronRight, Download, Gift, Package, ReceiptText, Store, TrendingDown, TrendingUp, Wallet } from 'lucide-react';
 import { api, money } from '@/lib/api';
+import { useAreas } from '@/components/area-picker';
 import { savePdfDoc, toast } from '@/lib/native';
 
 type Summary = {
@@ -72,17 +73,24 @@ export function SalesSummary({ admin, reps }: { admin: boolean; reps: Array<{ id
   const [rep, setRep] = useState('');
   const [openShop, setOpenShop] = useState<string | null>(null);
   const [showPayments, setShowPayments] = useState(false);
-  const [view, setView] = useState<'sales' | 'stock'>('sales');
+  const [view, setView] = useState<'sales' | 'stock' | 'routes'>('sales');
+  const [area, setArea] = useState('');
+  const areas = useAreas();
   const [shop, setShop] = useState('');
   const [category, setCategory] = useState('');
   const [payStatus, setPayStatus] = useState('');
   const cats = useQuery({ queryKey: ['categories'], queryFn: () => api<Array<{ id: string; name: string }>>('/categories') });
   const shops = useQuery({ queryKey: ['customers'], queryFn: () => api<Array<{ id: string; shop_name: string }>>('/customers') });
-  const qs = `from=${from}&to=${to}${rep ? `&repId=${encodeURIComponent(rep)}` : ''}${shop ? `&customerId=${encodeURIComponent(shop)}` : ''}${category ? `&categoryId=${encodeURIComponent(category)}` : ''}${payStatus ? `&paymentStatus=${payStatus}` : ''}`;
+  const qs = `from=${from}&to=${to}${rep ? `&repId=${encodeURIComponent(rep)}` : ''}${shop ? `&customerId=${encodeURIComponent(shop)}` : ''}${category ? `&categoryId=${encodeURIComponent(category)}` : ''}${payStatus ? `&paymentStatus=${payStatus}` : ''}${area ? `&areaId=${encodeURIComponent(area)}` : ''}`;
   const q = useQuery({
     queryKey: ['sales-summary', qs],
     queryFn: () => api<Summary>(`/sales-summary?${qs}`),
     enabled: view === 'sales',
+  });
+  const routeRep = useQuery({
+    queryKey: ['area-report', from, to],
+    queryFn: () => api<{ rows: RouteRow[] }>(`/area-report?from=${from}&to=${to}`),
+    enabled: view === 'routes',
   });
   const stock = useQuery({
     queryKey: ['stock-summary', from, to],
@@ -198,6 +206,13 @@ export function SalesSummary({ admin, reps }: { admin: boolean; reps: Array<{ id
                 </select>
               </label>
               <label>
+                Route · ප්‍රදේශය
+                <select value={area} onChange={(e) => setArea(e.target.value)}>
+                  <option value="">All · සියල්ල</option>
+                  {(areas.data || []).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                </select>
+              </label>
+              <label>
                 Category · වර්ගය
                 <select value={category} onChange={(e) => setCategory(e.target.value)}>
                   <option value="">All · සියල්ල</option>
@@ -224,10 +239,12 @@ export function SalesSummary({ admin, reps }: { admin: boolean; reps: Array<{ id
 
       <div className="tabs-inline" role="tablist">
         <button type="button" className={view === 'sales' ? '' : 'secondary'} onClick={() => setView('sales')}>Sales · විකුණුම්</button>
+        <button type="button" className={view === 'routes' ? '' : 'secondary'} onClick={() => setView('routes')}>By route · ප්‍රදේශ අනුව</button>
         <button type="button" className={view === 'stock' ? '' : 'secondary'} onClick={() => setView('stock')}>Stock balance · තොග ශේෂය</button>
       </div>
 
       {view === 'stock' && <StockBalance q={stock} />}
+      {view === 'routes' && <RouteReport q={routeRep} />}
       {view === 'sales' && q.isLoading && <div className="panel muted">Loading… · පූරණය වෙමින්…</div>}
       {view === 'sales' && q.error && <div className="error">{(q.error as Error).message}</div>}
 
@@ -414,6 +431,45 @@ function StockBalance({ q }: { q: { data?: StockSummary; isLoading: boolean; err
             <tfoot>
               <tr><th>Total</th><th>{sum('opening')}</th><th>{sum('received')}</th><th>{sum('transferIn')}</th><th>{sum('transferOut')}</th><th>{sum('sold')}</th><th>{sum('free')}</th><th>{sum('returns')}</th><th>{sum('adjustOut') + sum('consignment')}</th><th>{sum('closing')}</th><th>{sum('current')}</th></tr>
             </tfoot>
+          )}
+        </table>
+      </div>
+    </section>
+  );
+}
+
+type RouteRow = { areaId: string; name: string; shops: number; specialShops: number; invoices: number; buyingShops: number; salesCents: number; creditCents: number; discountCents: number; collectedCents: number; outstandingCents: number; overdueCents: number };
+
+function RouteReport({ q }: { q: { data?: { rows: RouteRow[] }; isLoading: boolean; error: unknown } }) {
+  if (q.isLoading) return <div className="panel muted">Loading… · පූරණය වෙමින්…</div>;
+  if (q.error) return <div className="error">{(q.error as Error).message}</div>;
+  const rows = q.data?.rows || [];
+  const t = (k: keyof RouteRow) => rows.reduce((a, r) => a + (Number(r[k]) || 0), 0);
+  return (
+    <section className="panel">
+      <h3>Route-wise report · ප්‍රදේශ අනුව වාර්තාව</h3>
+      <p className="muted small">Sales, credit and collections use the route saved on each bill. Shops and outstanding use each shop&apos;s current route.</p>
+      <div className="table-scroll">
+        <table className="data-table ss-table">
+          <thead><tr><th>Route</th><th>Shops</th><th>Bills</th><th>Sales</th><th>Discount</th><th>Credit given</th><th>Collected</th><th>Outstanding</th><th>Overdue</th></tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.areaId || 'none'}>
+                <td><span className="area-badge">📍 {r.name}</span></td>
+                <td>{r.shops}{r.specialShops ? <small className="muted"> · ★{r.specialShops}</small> : null}</td>
+                <td>{r.invoices}{r.buyingShops ? <small className="muted"> · {r.buyingShops} shops</small> : null}</td>
+                <td><b className="hl-total">{money(r.salesCents)}</b></td>
+                <td>{r.discountCents ? <span className="hl-chip hl-discount">{money(r.discountCents)}</span> : '—'}</td>
+                <td>{r.creditCents ? <span className="hl-chip hl-credit">{money(r.creditCents)}</span> : '—'}</td>
+                <td>{r.collectedCents ? <span className="hl-chip hl-paid">{money(r.collectedCents)}</span> : '—'}</td>
+                <td>{r.outstandingCents ? <span className="hl-chip hl-credit">{money(r.outstandingCents)}</span> : '—'}</td>
+                <td>{r.overdueCents ? <b style={{ color: '#c0392b' }}>{money(r.overdueCents)}</b> : '—'}</td>
+              </tr>
+            ))}
+            {!rows.length && <tr><td colSpan={9} className="muted">No routes yet.</td></tr>}
+          </tbody>
+          {!!rows.length && (
+            <tfoot><tr><th>Total</th><th>{t('shops')}</th><th>{t('invoices')}</th><th>{money(t('salesCents'))}</th><th>{money(t('discountCents'))}</th><th>{money(t('creditCents'))}</th><th>{money(t('collectedCents'))}</th><th>{money(t('outstandingCents'))}</th><th>{money(t('overdueCents'))}</th></tr></tfoot>
           )}
         </table>
       </div>

@@ -384,6 +384,8 @@ async function postInvoice(
   }
   if (customer.is_special)
     statements.push(db.prepare("UPDATE invoices SET special_customer=1,pricing_package_name=? WHERE id=?").bind(customer.package_name || "", id));
+  // Keep the shop's route on the bill (stays even if the shop is moved to another route later).
+  statements.push(db.prepare("UPDATE invoices SET area_id=(SELECT area_id FROM customers WHERE id=?1),area_name=(SELECT a.name FROM customers c JOIN sales_areas a ON a.id=c.area_id WHERE c.id=?1) WHERE id=?2").bind(input.customerId, id));
   if (input.amountPaidCents)
     statements.push(
       db

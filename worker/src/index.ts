@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import areaRoutes from "./areas";
 import { cors } from "hono/cors";
 import { z } from "zod";
 import {
@@ -74,6 +75,7 @@ const customerSchema = z.object({
   creditLimitCents: z.number().int().nonnegative().default(0),
   creditDays: z.number().int().min(0).max(45).default(0),
   repId: z.string().optional(),
+  areaId: z.string().max(64).nullable().optional(),
 });
 const invoiceSchema = z.object({
   customerId: z.string().min(1),
@@ -340,6 +342,7 @@ app.route("/api", creditAlertsRoutes);
 app.route("/api", adminRecordRoutes);
 app.route("/api", trackingRoutes);
 app.route("/api", salesSummaryRoutes);
+app.route("/api", areaRoutes);
 app.route("/api", specialCustomerRoutes);
 app.get("/api/me", async (c) => c.json({ user: current(c) }));
 app.post("/api/logout", async (c) => {
@@ -740,8 +743,8 @@ app.get("/api/customers", async (c) => {
   const p = current(c);
   const q =
     p.admin || (await permission(c, p, "customers.view_all"))
-      ? "SELECT * FROM customers WHERE active=1 ORDER BY created_at DESC LIMIT 500"
-      : "SELECT c.* FROM customers c JOIN customer_assignments a ON a.customer_id=c.id WHERE a.rep_id=? AND c.active=1 ORDER BY c.created_at DESC LIMIT 500";
+      ? "SELECT c.*,ar.name AS area_name FROM customers c LEFT JOIN sales_areas ar ON ar.id=c.area_id WHERE c.active=1 ORDER BY c.created_at DESC LIMIT 1000"
+      : "SELECT c.*,ar.name AS area_name FROM customers c JOIN customer_assignments a ON a.customer_id=c.id LEFT JOIN sales_areas ar ON ar.id=c.area_id WHERE a.rep_id=? AND c.active=1 ORDER BY c.created_at DESC LIMIT 1000";
   return c.json(
     (
       await c.env.DB.prepare(q)
@@ -750,6 +753,20 @@ app.get("/api/customers", async (c) => {
     ).results,
   );
 });
+/** Same shop name in the same route (or same name + same phone anywhere) is treated as the same shop. */
+async function duplicateCustomer(db: D1Database, shopName: string, phone: string, areaId: string | null, exceptId: string | null) {
+  const digits = (phone || "").replace(/\D/g, "").slice(-9);
+  const row = await db
+    .prepare(
+      `SELECT shop_name FROM customers WHERE active=1 AND id<>COALESCE(?4,'') AND (
+         (lower(trim(shop_name))=lower(trim(?1)) AND COALESCE(area_id,'')=COALESCE(?3,''))
+         OR (length(?2)>=9 AND lower(trim(shop_name))=lower(trim(?1)) AND substr(replace(replace(replace(phone,' ',''),'-',''),'+',''),-9)=?2))`,
+    )
+    .bind(shopName, digits, areaId, exceptId)
+    .first<{ shop_name: string }>();
+  return row ? `This shop already exists: "${row.shop_name}" (same name in this route).` : "";
+}
+
 app.post("/api/customers", async (c) => {
   const denied = await guard(c, "customers.create");
   if (denied) return denied;
@@ -768,9 +785,14 @@ app.post("/api/customers", async (c) => {
       403,
     );
   const rep = p.admin ? d.repId : p.id;
+  const areaId = d.areaId || null;
+  if (areaId && !(await db.prepare("SELECT 1 FROM sales_areas WHERE id=? AND active=1").bind(areaId).first()))
+    return c.json({ error: "Choose a valid route / area" }, 400);
+  const dup = await duplicateCustomer(db, d.shopName, d.phone, areaId, null);
+  if (dup) return c.json({ error: dup }, 409);
   await db.batch([
     db
-      .prepare("INSERT INTO customers(id,shop_name,owner_name,phone,whatsapp,address,location,type,credit_limit_cents,credit_days,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
+      .prepare("INSERT INTO customers(id,shop_name,owner_name,phone,whatsapp,address,location,type,credit_limit_cents,credit_days,active,created_at,area_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
       .bind(
         id,
         d.shopName,
@@ -784,6 +806,7 @@ app.post("/api/customers", async (c) => {
         d.creditDays,
         1,
         now(),
+        areaId,
       ),
     ...(rep
       ? [
@@ -1555,8 +1578,20 @@ app.patch("/api/customers/:id", async (c) => {
     creditLimitCents: z.number().int().nonnegative().optional(),
     creditDays: z.number().int().nonnegative().max(45).optional(),
     active: z.number().int().optional(),
+    areaId: z.string().max(64).nullable().optional(),
   }));
-  const sets: string[] = [], vals: (string|number)[] = [];
+  const sets: string[] = [], vals: (string|number|null)[] = [];
+  if (d.areaId !== undefined) {
+    if (d.areaId && !(await db.prepare("SELECT 1 FROM sales_areas WHERE id=?").bind(d.areaId).first())) return c.json({ error: "Choose a valid route / area" }, 400);
+    sets.push("area_id=?"); vals.push(d.areaId || null); // old bills keep the route they were made under
+  }
+  if (d.shopName !== undefined || d.phone !== undefined || d.areaId !== undefined) {
+    const cur = await db.prepare("SELECT shop_name,phone,area_id FROM customers WHERE id=?").bind(id).first<{ shop_name: string; phone: string; area_id: string | null }>();
+    if (cur) {
+      const dup = await duplicateCustomer(db, d.shopName ?? cur.shop_name, d.phone ?? cur.phone, d.areaId !== undefined ? d.areaId || null : cur.area_id, id);
+      if (dup) return c.json({ error: dup }, 409);
+    }
+  }
   if (d.shopName !== undefined) { sets.push("shop_name=?"); vals.push(d.shopName); }
   if (d.ownerName !== undefined) { sets.push("owner_name=?"); vals.push(d.ownerName); }
   if (d.phone !== undefined) { sets.push("phone=?"); vals.push(d.phone); }

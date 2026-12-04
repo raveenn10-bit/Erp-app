@@ -53,10 +53,12 @@ routes.get("/sales-summary", async (c) => {
   // Optional filters: shop, payment status (paid / partial / unpaid), product category.
   const customerId = c.req.query("customerId") || null,
     payStatus = ["paid", "partial", "unpaid"].includes(c.req.query("paymentStatus") || "") ? c.req.query("paymentStatus")! : null,
-    categoryId = c.req.query("categoryId") || null;
+    categoryId = c.req.query("categoryId") || null,
+    areaId = c.req.query("areaId") || null;
   const scope = `AND (?3 IS NULL OR i.rep_id=?3) AND (?4 IS NULL OR i.customer_id=?4)
     AND (?5 IS NULL OR (?5='paid' AND i.paid_cents>=i.total_cents) OR (?5='partial' AND i.paid_cents>0 AND i.paid_cents<i.total_cents) OR (?5='unpaid' AND i.paid_cents=0 AND i.total_cents>0))
-    AND (?6 IS NULL OR EXISTS(SELECT 1 FROM invoice_items x JOIN product_variants xv ON xv.id=x.variant_id JOIN products xp ON xp.id=xv.product_id WHERE x.invoice_id=i.id AND xp.category_id=?6))`;
+    AND (?6 IS NULL OR EXISTS(SELECT 1 FROM invoice_items x JOIN product_variants xv ON xv.id=x.variant_id JOIN products xp ON xp.id=xv.product_id WHERE x.invoice_id=i.id AND xp.category_id=?6))
+    AND (?7 IS NULL OR i.area_id=?7)`;
 
   const [inv, items, pays, returns, freeIssues, voided, prev] = await Promise.all([
     db
@@ -65,7 +67,7 @@ routes.get("/sales-summary", async (c) => {
          FROM invoices i JOIN customers c ON c.id=i.customer_id LEFT JOIN users u ON u.id=i.rep_id
          WHERE i.status='posted' AND i.created_at>=?1 AND i.created_at<?2 ${scope} ORDER BY i.created_at LIMIT 5000`,
       )
-      .bind(from, to, repId, customerId, payStatus, categoryId)
+      .bind(from, to, repId, customerId, payStatus, categoryId, areaId)
       .all<Inv>(),
     db
       .prepare(
@@ -73,7 +75,7 @@ routes.get("/sales-summary", async (c) => {
          FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id JOIN product_variants v ON v.id=ii.variant_id JOIN products pr ON pr.id=v.product_id
          WHERE i.status='posted' AND i.created_at>=?1 AND i.created_at<?2 ${scope} AND (?6 IS NULL OR pr.category_id=?6) LIMIT 50000`,
       )
-      .bind(from, to, repId, customerId, payStatus, categoryId)
+      .bind(from, to, repId, customerId, payStatus, categoryId, areaId)
       .all<Item>(),
     db
       .prepare(
@@ -81,14 +83,14 @@ routes.get("/sales-summary", async (c) => {
          FROM payments pay JOIN invoices i ON i.id=pay.invoice_id JOIN customers c ON c.id=i.customer_id
          WHERE pay.created_at>=?1 AND pay.created_at<?2 ${scope} ORDER BY pay.created_at LIMIT 5000`,
       )
-      .bind(from, to, repId, customerId, payStatus, categoryId)
+      .bind(from, to, repId, customerId, payStatus, categoryId, areaId)
       .all<{ id: string; created_at: string; amount_cents: number; method: string; number: string; invoice_at: string; shop_name: string }>(),
     db
       .prepare(
         `SELECT COUNT(*) AS n,COALESCE(SUM(cn.total_cents),0) AS total_cents FROM credit_notes cn JOIN invoices i ON i.id=cn.invoice_id
          WHERE cn.status='posted' AND cn.created_at>=?1 AND cn.created_at<?2 ${scope}`,
       )
-      .bind(from, to, repId, customerId, payStatus, categoryId)
+      .bind(from, to, repId, customerId, payStatus, categoryId, areaId)
       .first<{ n: number; total_cents: number }>(),
     db
       .prepare(
@@ -101,7 +103,7 @@ routes.get("/sales-summary", async (c) => {
       .all<{ customer_id: string; shop_name: string; product: string; label: string; variant_id: string; quantity: number }>(),
     db
       .prepare(`SELECT COUNT(*) AS n FROM invoices i WHERE i.status='cancelled' AND i.created_at>=?1 AND i.created_at<?2 ${scope}`)
-      .bind(from, to, repId, customerId, payStatus, categoryId)
+      .bind(from, to, repId, customerId, payStatus, categoryId, areaId)
       .first<{ n: number }>(),
     totalsOnly(db, new Date(startMs - days * DAY).toISOString(), from, !!p.admin, repId),
   ]);
