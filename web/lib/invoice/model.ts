@@ -43,6 +43,8 @@ export type InvoiceModel = {
   freeIssue: FreeIssueRow[];
   /** Names printed under the two signature lines. */
   repName: string; ownerName: string;
+  /** Special Customer + package applied at billing; Cash / Credit / Cash + Credit. */
+  special: boolean; packageName: string; payType: string;
   shareToken?: string;
 };
 
@@ -91,6 +93,8 @@ export function toInvoiceModel(d: InvoiceDetail, settings?: Record<string, strin
     total: i.total_cents, paid: i.paid_cents, outstanding: Math.max(0, i.total_cents - i.paid_cents),
     shareToken: i.share_token,
     repName: i.rep_name || '', ownerName: i.owner_name || '',
+    special: !!(i as { special_customer?: number }).special_customer, packageName: (i as { pricing_package_name?: string }).pricing_package_name || '',
+    payType: i.paid_cents >= i.total_cents ? 'Cash' : i.paid_cents > 0 ? 'Cash + Credit' : 'Credit',
   };
 }
 

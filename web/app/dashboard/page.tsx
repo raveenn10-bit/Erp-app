@@ -28,6 +28,8 @@ import {
   Box,
   Building2,
   ClipboardList,
+  ShoppingCart,
+  Crown,
   CreditCard,
   Download,
   FileText,
@@ -62,6 +64,8 @@ import type { InvoiceDetail } from "@/lib/invoice/model";
 import { DutyPanel } from "@/components/duty-panel";
 import { LiveTracking } from "@/components/live-tracking";
 import { SalesSummary } from "@/components/sales-summary";
+import { Pos, productImage } from "@/components/pos";
+import { SpecialCustomers } from "@/components/special-customers";
 import { endDutyForLogout, initTracking } from "@/lib/tracking";
 import { BiometricSettings } from "@/components/biometric-login";
 import { UserGuide } from "@/components/user-guide";
@@ -149,6 +153,8 @@ const menu = [
   { name: "Overview", si: "දළ විශ්ලේෂණය", icon: LayoutDashboard },
   { name: "Products", si: "නිෂ්පාදන", icon: Box },
   { name: "Inventory", si: "තොග", icon: Warehouse },
+  { name: "POS", si: "POS බිල්පත", icon: ShoppingCart },
+  { name: "Special Customers", si: "විශේෂ ගනුදෙනුකරුවන්", icon: Crown },
   { name: "Distribution", si: "බෙදාහැරීම", icon: Truck },
   { name: "Live Tracking", si: "සජීවී ලුහුබැඳීම", icon: MapPin },
   { name: "Sales Summary", si: "විකුණුම් සාරාංශය", icon: ClipboardList },
@@ -290,6 +296,9 @@ function Workspace() {
       window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
   }
   function openBilling() {
+    changeTab("POS");
+  }
+  function openClassicBilling() {
     changeTab("Invoices");
     setFocusBilling(true);
   }
@@ -324,7 +333,8 @@ function Workspace() {
     (i) => user.admin || (
       !["Team", "Settings", "Reports", "Expenses", "Live Tracking"].includes(i.name) &&
       (i.name !== "Distribution" || user.role_id === "sales_rep") &&
-      (i.name !== "Sales Summary" || user.role_id === "sales_rep")
+      (i.name !== "Sales Summary" || user.role_id === "sales_rep") &&
+      (!["POS", "Special Customers"].includes(i.name) || user.role_id === "sales_rep")
     ),
   );
   const roleLabel = user.admin ? "Admin" : "Sales Representative";
@@ -504,12 +514,35 @@ function Workspace() {
               onEdit={(d) => {
                 setInvoiceId(null);
                 setEditInvoice(d);
-                openBilling();
+                openClassicBilling();
               }}
             />
           )}{" "}
           {tab === "Overview" && !user.admin && (
             <DutyPanel userId={user.id} customers={customers.data || []} />
+          )}
+          {tab === "POS" && (user.admin || user.role_id === "sales_rep") && (
+            <Pos
+              products={(products.data || []) as never}
+              customers={(customers.data || []) as never}
+              stocks={stocks.data || []}
+              onPosted={setInvoiceId}
+              userId={user.id}
+            />
+          )}
+          {tab === "Special Customers" && (user.admin || user.role_id === "sales_rep") && (
+            <>
+              <Lead
+                title="Special Customers · විශේෂ ගනුදෙනුකරුවන්"
+                subtitle="Shops with their own pricing package, discount and credit period. Prices load automatically in POS."
+              />
+              <SpecialCustomers
+                admin={!!user.admin}
+                customers={(customers.data || []) as never}
+                products={(products.data || []) as never}
+                onOpenAccount={setCustomerAccountId}
+              />
+            </>
           )}
           {tab === "Sales Summary" && (user.admin || user.role_id === "sales_rep") && (
             <>
@@ -1476,12 +1509,13 @@ function ProductTable({ rows, admin }: { rows: Product[]; admin?: boolean }) {
           {rows.map((x) => (
             <tr key={x.variant_id}>
               <td>
+                {(x as Product & { image_url?: string }).image_url && <img className="prod-thumb" src={productImage((x as Product & { image_url?: string }).image_url)} alt="" loading="lazy" />}
                 <strong>{x.name}</strong>
               </td>
-              <td>{x.label}</td>
+              <td>{x.label}{((x as Product & { stock_multiplier?: number }).stock_multiplier || 1) > 1 ? ` · 1 = ${(x as Product & { stock_multiplier?: number }).stock_multiplier} stock` : ""}</td>
               <td>{x.sku}</td>
-              <td>{money(x.wholesale_cents)}</td>
-              <td>{money(x.retail_cents)}</td>
+              <td>{(x as Product & { wholesale_set?: number }).wholesale_set === 0 ? <em className="pos-noprice">Price not set</em> : money(x.wholesale_cents)}</td>
+              <td>{(x as Product & { retail_set?: number }).retail_set === 0 ? <em className="pos-noprice">Price not set</em> : money(x.retail_cents)}</td>
               <td>{x.shop_price_cents ? money(x.shop_price_cents) : "—"}</td>
               <td>{x.main_stock}</td>
               {admin && (

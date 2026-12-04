@@ -116,12 +116,13 @@ export function InvoiceA4({ m }: { m: InvoiceModel }) {
                 <div>
                   <span>Bill to</span>
                   <b>{m.customer.name}</b>
+                  {m.special && <p className="ninv-special">★ Special Customer{m.packageName ? ` · ${m.packageName}` : ''}</p>}
                   {m.customer.address && <p>{m.customer.address}</p>}
                   {m.showCustomerWhatsapp && m.customer.whatsapp && <p>WhatsApp {m.customer.whatsapp}</p>}
                 </div>
                 <div>
                   <span>Payment</span>
-                  <b>{m.paymentMethod || '—'}</b>
+                  <b>{m.payType}{m.paymentMethod && m.payType !== 'Credit' ? ` · ${m.paymentMethod}` : ''}</b>
                   <p>Paid {lkr(m.paid)} of {lkr(m.total)}</p>
                   {m.dueDate && <p>Balance due by {formatDate(m.dueDate)}</p>}
                 </div>
@@ -160,7 +161,8 @@ export function InvoiceReceipt({ m, spec }: { m: InvoiceModel; spec: { dots: num
       <div className="rcpt-row"><span>Invoice</span><span>{m.number}</span></div>
       <div className="rcpt-row"><span>Date</span><span>{formatDate(m.date)}</span></div>
       <div className="rcpt-row"><span>Customer</span><span className="rcpt-rt">{m.customer.name}</span></div>
-      {m.paymentMethod && <div className="rcpt-row"><span>Payment</span><span>{m.paymentMethod}</span></div>}
+      {m.special && <div className="rcpt-row"><span>Customer type</span><span className="rcpt-b">SPECIAL</span></div>}
+      <div className="rcpt-row"><span>Payment</span><span>{m.payType}{m.paymentMethod && m.payType !== 'Credit' ? ` (${m.paymentMethod})` : ''}</span></div>
       <div className="rcpt-hr" />
       {m.lines.map(l => (
         <div key={l.no} className="rcpt-item">

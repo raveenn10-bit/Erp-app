@@ -22,8 +22,8 @@ function parseFree(notes: string): Map<string, number> {
 const colomboStart = (d: string) => new Date(`${d}T00:00:00+05:30`).getTime();
 const colomboDate = (ms: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Colombo" }).format(new Date(ms));
 
-type Inv = { id: string; number: string; created_at: string; customer_id: string; shop_name: string; rep_id: string; rep_name: string; total_cents: number; paid_cents: number; subtotal_cents: number; item_discount_cents: number; invoice_discount_cents: number; payment_method: string | null; notes: string | null };
-type Item = { invoice_id: string; variant_id: string; product: string; label: string; quantity: number; unit_price_cents: number; cost_cents: number; line_cents: number; item_discount_cents: number };
+type Inv = { special_customer: number; id: string; number: string; created_at: string; customer_id: string; shop_name: string; rep_id: string; rep_name: string; total_cents: number; paid_cents: number; subtotal_cents: number; item_discount_cents: number; invoice_discount_cents: number; payment_method: string | null; notes: string | null };
+type Item = { price_type: string; stock_multiplier: number; invoice_id: string; variant_id: string; product: string; label: string; quantity: number; unit_price_cents: number; cost_cents: number; line_cents: number; item_discount_cents: number };
 
 async function totalsOnly(db: D1Database, from: string, to: string, admin: boolean, repId: string | null) {
   const r = await db
@@ -55,7 +55,7 @@ routes.get("/sales-summary", async (c) => {
   const [inv, items, pays, returns, freeIssues, voided, prev] = await Promise.all([
     db
       .prepare(
-        `SELECT i.id,i.number,i.created_at,i.customer_id,c.shop_name,i.rep_id,u.name AS rep_name,i.total_cents,i.paid_cents,i.subtotal_cents,i.item_discount_cents,i.invoice_discount_cents,i.payment_method,i.notes
+        `SELECT i.special_customer,i.id,i.number,i.created_at,i.customer_id,c.shop_name,i.rep_id,u.name AS rep_name,i.total_cents,i.paid_cents,i.subtotal_cents,i.item_discount_cents,i.invoice_discount_cents,i.payment_method,i.notes
          FROM invoices i JOIN customers c ON c.id=i.customer_id LEFT JOIN users u ON u.id=i.rep_id
          WHERE i.status='posted' AND i.created_at>=?1 AND i.created_at<?2 ${scope} ORDER BY i.created_at LIMIT 5000`,
       )
@@ -63,7 +63,7 @@ routes.get("/sales-summary", async (c) => {
       .all<Inv>(),
     db
       .prepare(
-        `SELECT ii.invoice_id,ii.variant_id,pr.name AS product,v.label,ii.quantity,ii.unit_price_cents,ii.cost_cents,ii.line_cents,ii.item_discount_cents
+        `SELECT ii.price_type,ii.stock_multiplier,ii.invoice_id,ii.variant_id,pr.name AS product,v.label,ii.quantity,ii.unit_price_cents,ii.cost_cents,ii.line_cents,ii.item_discount_cents
          FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id JOIN product_variants v ON v.id=ii.variant_id JOIN products pr ON pr.id=v.product_id
          WHERE i.status='posted' AND i.created_at>=?1 AND i.created_at<?2 ${scope} LIMIT 50000`,
       )
@@ -133,6 +133,10 @@ routes.get("/sales-summary", async (c) => {
     day.paidCents += i.paid_cents;
     byDay.set(d, day);
   }
+  const byPriceType: Record<string, number> = {};
+  let stockUnits = 0,
+    specialSales = 0;
+  for (const i of inv.results) if (i.special_customer) specialSales += i.total_cents;
   let units = 0,
     freeUnits = 0,
     freeValueCents = 0,
@@ -142,6 +146,8 @@ routes.get("/sales-summary", async (c) => {
     if (!i) continue;
     const free = Math.min(freeByInv.get(it.invoice_id)?.get(`${it.product} · ${it.label}`) || 0, it.quantity);
     const sold = it.quantity - free;
+    byPriceType[it.price_type] = (byPriceType[it.price_type] || 0) + it.line_cents;
+    stockUnits += it.quantity * Math.max(1, it.stock_multiplier || 1);
     freeValueCents += Math.min(free * it.unit_price_cents, it.item_discount_cents);
     const pr = products.get(it.variant_id) || { variantId: it.variant_id, product: it.product, label: it.label, soldQty: 0, freeQty: 0, totalQty: 0, amountCents: 0, costCents: 0, shops: new Set<string>() };
     pr.soldQty += sold;
@@ -203,6 +209,11 @@ routes.get("/sales-summary", async (c) => {
       freeUnits,
       soldUnits: units - freeUnits,
       grossProfitCents: totalCents - costCents,
+      stockUnits, // physical stock units deducted (catering 1 = 10)
+      byPriceType, // retail / wholesale / special / shop line amounts
+      specialSalesCents: specialSales,
+      cashSalesCents: inv.results.filter((i) => i.paid_cents >= i.total_cents).reduce((a, i) => a + i.total_cents, 0),
+      creditSalesCents: inv.results.filter((i) => i.paid_cents < i.total_cents).reduce((a, i) => a + i.total_cents, 0),
       collectedCents: collected,
       oldDebtCollectedCents: oldDebtCollected,
       byMethod,

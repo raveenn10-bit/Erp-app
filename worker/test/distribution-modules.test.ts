@@ -23,14 +23,14 @@ function setupTestDb() {
   const now = '2026-11-22T00:00:00Z';
   db.prepare('INSERT INTO users(id, name, email, password_hash, role_id, active, created_at) VALUES(?,?,?,?,?,?,?)').run('admin', 'Admin', 'admin@example.lk', 'hash', 'admin', 1, now);
   db.prepare('INSERT INTO categories VALUES(?,?)').run('tea', 'Tea');
-  db.prepare('INSERT INTO products VALUES(?,?,?,?,?,?,?)').run('p1', 'tea', 'BOPF Tea', 'TEA-01', null, 1, now);
+  db.prepare('INSERT INTO products(id,category_id,name,sku,barcode,active,created_at) VALUES(?,?,?,?,?,?,?)').run('p1', 'tea', 'BOPF Tea', 'TEA-01', null, 1, now);
   db.prepare('INSERT INTO product_variants(id,product_id,label,unit,grams,retail_cents,wholesale_cents,cost_cents,low_stock,shop_price_cents) VALUES(?,?,?,?,?,?,?,?,?,?)')
     .run('v1', 'p1', '100g', 'pack', 100, 20000, 16000, 12000, 10, 18000);
   db.prepare('INSERT INTO product_variants(id,product_id,label,unit,grams,retail_cents,wholesale_cents,cost_cents,low_stock,shop_price_cents) VALUES(?,?,?,?,?,?,?,?,?,?)')
     .run('v2', 'p1', '250g', 'pack', 250, 45000, 38000, 30000, 10, 42000);
   db.prepare('INSERT INTO stock_balances VALUES(?,?,?)').run('main', 'v1', 100);
   db.prepare('INSERT INTO stock_balances VALUES(?,?,?)').run('main', 'v2', 50);
-  db.prepare('INSERT INTO customers VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run('c1', 'City Grocery', 'Nimal', '0771234567', '0771234567', 'Kandy Road', 'Nugathalawa', 'wholesale', 250000, 30, 1, now);
+  db.prepare('INSERT INTO customers(id,shop_name,owner_name,phone,whatsapp,address,location,type,credit_limit_cents,credit_days,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run('c1', 'City Grocery', 'Nimal', '0771234567', '0771234567', 'Kandy Road', 'Nugathalawa', 'wholesale', 250000, 30, 1, now);
 
   return { db, now };
 }
@@ -108,7 +108,7 @@ describe('Module 1: Professional Invoice & Billing Upgrade', () => {
     const invoiceSql = 'INSERT INTO invoices(id,number,customer_id,rep_id,warehouse_id,total_cents,paid_cents,status,due_at,idempotency_key,created_at,cancelled_at,subtotal_cents,item_discount_cents,invoice_discount_cents,payment_method,payment_terms,notes,terms,source_type,source_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)';
 
     db.prepare(invoiceSql).run('inv-1', 'INV-001', 'c1', 'admin', 'main', 50000, 20000, 'posted', '2026-12-22', 'k-inv-1', now, null, 50000, 0, 0, 'cash', '', '', '', 'sale', null);
-    db.prepare('INSERT INTO invoice_items VALUES(?,?,?,?,?,?,?,?,?,?)').run('ii-1', 'inv-1', 'v1', 2, 16000, 12000, 32000, 'wholesale', 0, 18000);
+    db.prepare('INSERT INTO invoice_items(id,invoice_id,variant_id,quantity,unit_price_cents,cost_cents,line_cents,price_type,item_discount_cents,shop_price_cents) VALUES(?,?,?,?,?,?,?,?,?,?)').run('ii-1', 'inv-1', 'v1', 2, 16000, 12000, 32000, 'wholesale', 0, 18000);
 
     // Attempting to modify invoice billing values should throw
     expect(() => db.prepare('UPDATE invoices SET total_cents = 40000 WHERE id=?').run('inv-1')).toThrow();

@@ -26,6 +26,7 @@ import { renderPublicInvoiceHtml } from "./public-invoice";
 import adminRecordRoutes, { voidInvoiceStatements } from "./admin-records";
 import trackingRoutes from "./tracking";
 import salesSummaryRoutes from "./sales-summary";
+import specialCustomerRoutes from "./special-customers";
 const app = new Hono<Env>();
 const safe = z.string().trim().min(1).max(180);
 const key = z.string().min(12).max(128);
@@ -41,6 +42,9 @@ const productSchema = z.object({
   sku: safe,
   barcode: z.string().max(80).optional(),
   categoryId: z.string().optional(),
+  brand: z.string().max(80).default(""),
+  productType: z.string().max(80).default(""),
+  packaging: z.string().max(80).default(""),
   variants: z
     .array(
       z.object({
@@ -52,6 +56,9 @@ const productSchema = z.object({
         shopPriceCents: z.number().int().nonnegative().default(0),
         costCents: z.number().int().nonnegative(),
         lowStock: z.number().int().nonnegative().default(0),
+        stockMultiplier: z.number().int().min(1).max(1000).default(1),
+        retailSet: z.boolean().default(true),
+        wholesaleSet: z.boolean().default(true),
       }),
     )
     .min(1),
@@ -263,6 +270,12 @@ app.post("/api/login", async (c) => {
     user: { id: u.id, name: u.name, username: u.username },
   });
 });
+app.get("/view/product-image/:id", async (c) => {
+  const r = await c.env.DB.prepare("SELECT mime,data_base64,updated_at FROM product_images WHERE product_id=?").bind(c.req.param("id")).first<{ mime: string; data_base64: string; updated_at: string }>();
+  if (!r) return c.body(null, 404);
+  const bin = Uint8Array.from(atob(r.data_base64), (ch) => ch.charCodeAt(0));
+  return new Response(bin, { headers: { "Content-Type": r.mime, "Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff" } });
+});
 app.get("/view/invoice/:token", async (c) => {
   const token = c.req.param("token");
   const db = c.env.DB;
@@ -327,6 +340,7 @@ app.route("/api", creditAlertsRoutes);
 app.route("/api", adminRecordRoutes);
 app.route("/api", trackingRoutes);
 app.route("/api", salesSummaryRoutes);
+app.route("/api", specialCustomerRoutes);
 app.get("/api/me", async (c) => c.json({ user: current(c) }));
 app.post("/api/logout", async (c) => {
   const token = c.req
@@ -676,7 +690,7 @@ app.get("/api/products", async (c) => {
   return c.json(
     (
       await c.env.DB.prepare(
-        "SELECT p.id,p.name,p.sku,p.barcode,p.active,v.id AS variant_id,v.label,v.unit,v.grams,v.retail_cents,v.wholesale_cents,v.shop_price_cents,v.low_stock,COALESCE(s.quantity,0) AS main_stock FROM products p JOIN product_variants v ON v.product_id=p.id LEFT JOIN stock_balances s ON s.variant_id=v.id AND s.warehouse_id=? WHERE p.active=1 ORDER BY p.name LIMIT 500",
+        "SELECT p.id,p.name,p.sku,p.barcode,p.active,p.brand,p.packaging,p.product_type,p.image_url,p.category_id,cat.name AS category,v.id AS variant_id,v.label,v.unit,v.grams,v.retail_cents,v.wholesale_cents,v.shop_price_cents,v.low_stock,v.stock_multiplier,v.retail_set,v.wholesale_set,COALESCE(s.quantity,0) AS main_stock FROM products p JOIN product_variants v ON v.product_id=p.id LEFT JOIN categories cat ON cat.id=p.category_id LEFT JOIN stock_balances s ON s.variant_id=v.id AND s.warehouse_id=? WHERE p.active=1 ORDER BY p.name LIMIT 500",
       )
         .bind("main")
         .all()
@@ -691,13 +705,13 @@ app.post("/api/products", async (c) => {
   const stmts = [
     db
       .prepare(
-        "INSERT INTO products(id,category_id,name,sku,barcode,active,created_at) VALUES(?,?,?,?,?,1,?)",
+        "INSERT INTO products(id,category_id,name,sku,barcode,active,created_at,brand,product_type,packaging) VALUES(?,?,?,?,?,1,?,?,?,?)",
       )
-      .bind(id, d.categoryId ?? null, d.name, d.sku, d.barcode ?? null, now()),
+      .bind(id, d.categoryId || null, d.name, d.sku, d.barcode || null, now(), d.brand, d.productType, d.packaging),
     ...d.variants.map((v) =>
       db
         .prepare(
-          "INSERT INTO product_variants(id,product_id,label,unit,grams,retail_cents,wholesale_cents,cost_cents,low_stock,shop_price_cents) VALUES(?,?,?,?,?,?,?,?,?,?)",
+          "INSERT INTO product_variants(id,product_id,label,unit,grams,retail_cents,wholesale_cents,cost_cents,low_stock,shop_price_cents,stock_multiplier,retail_set,wholesale_set) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
         )
         .bind(
           uuid(),
@@ -705,11 +719,14 @@ app.post("/api/products", async (c) => {
           v.label,
           v.unit,
           v.grams ?? null,
-          v.retailCents,
-          v.wholesaleCents,
+          v.retailSet ? v.retailCents : 0,
+          v.wholesaleSet ? v.wholesaleCents : 0,
           v.costCents,
           v.lowStock,
           v.shopPriceCents,
+          v.stockMultiplier,
+          v.retailSet ? 1 : 0,
+          v.wholesaleSet ? 1 : 0,
         ),
     ),
   ];
@@ -753,7 +770,7 @@ app.post("/api/customers", async (c) => {
   const rep = p.admin ? d.repId : p.id;
   await db.batch([
     db
-      .prepare("INSERT INTO customers VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
+      .prepare("INSERT INTO customers(id,shop_name,owner_name,phone,whatsapp,address,location,type,credit_limit_cents,credit_days,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
       .bind(
         id,
         d.shopName,
@@ -1475,13 +1492,15 @@ app.post("/api/credit-notes", async (c) => {
   ];
   for (const item of d.items) {
     const lineCents = item.quantity * item.unitPriceCents;
-    stmts.push(db.prepare("INSERT INTO credit_note_items VALUES(?,?,?,?,?,?)").bind(
-      uuid(), id, item.variantId, item.quantity, item.unitPriceCents, lineCents
+    stmts.push(db.prepare("INSERT INTO credit_note_items(id,credit_note_id,variant_id,quantity,unit_price_cents,line_cents,restock) VALUES(?,?,?,?,?,?,?)").bind(
+      uuid(), id, item.variantId, item.quantity, item.unitPriceCents, lineCents, item.restock ? 1 : 0
     ));
     if (item.restock) {
+      // Restock in stock units with the multiplier used on the original bill (catering 1 = 10).
+      const mult = ((await db.prepare("SELECT MAX(stock_multiplier) AS m FROM invoice_items WHERE invoice_id=? AND variant_id=?").bind(d.invoiceId, item.variantId).first<{ m: number | null }>())?.m) || 1;
       stmts.push(db.prepare(
         "INSERT INTO stock_balances VALUES('main',?,?) ON CONFLICT(warehouse_id,variant_id) DO UPDATE SET quantity=quantity+excluded.quantity"
-      ).bind(item.variantId, item.quantity));
+      ).bind(item.variantId, item.quantity * mult));
     }
   }
   await db.batch(stmts);

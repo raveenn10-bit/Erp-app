@@ -96,6 +96,10 @@ const productPatch = z.object({
   name: safe,
   sku: safe,
   barcode: z.string().max(80).nullable().optional(),
+  categoryId: z.string().max(64).nullable().optional(),
+  brand: z.string().max(80).optional(),
+  productType: z.string().max(80).optional(),
+  packaging: z.string().max(80).optional(),
   variants: z
     .array(
       z.object({
@@ -108,6 +112,9 @@ const productPatch = z.object({
         shopPriceCents: z.number().int().nonnegative(),
         costCents: z.number().int().nonnegative(),
         lowStock: z.number().int().nonnegative(),
+        stockMultiplier: z.number().int().min(1).max(1000).default(1),
+        retailSet: z.boolean().default(true),
+        wholesaleSet: z.boolean().default(true),
       }),
     )
     .min(1),
@@ -118,11 +125,11 @@ routes.get("/products/:id", async (c) => {
   if (!current(c).admin) return c.json({ error: "Admin only" }, 403);
   const db = c.env.DB,
     id = c.req.param("id");
-  const product = await db.prepare("SELECT id,name,sku,barcode,active FROM products WHERE id=?").bind(id).first();
+  const product = await db.prepare("SELECT id,name,sku,barcode,active,category_id,brand,product_type,packaging,image_url FROM products WHERE id=?").bind(id).first();
   if (!product) return c.json({ error: "Not found" }, 404);
   const variants = (
     await db
-      .prepare("SELECT id,label,unit,grams,retail_cents,wholesale_cents,shop_price_cents,cost_cents,low_stock FROM product_variants WHERE product_id=?")
+      .prepare("SELECT id,label,unit,grams,retail_cents,wholesale_cents,shop_price_cents,cost_cents,low_stock,stock_multiplier,retail_set,wholesale_set FROM product_variants WHERE product_id=?")
       .bind(id)
       .all()
   ).results;
@@ -166,16 +173,17 @@ routes.patch("/products/:id", async (c) => {
         .filter((v) => !v.id)
         .map((v) =>
           db
-            .prepare("INSERT INTO product_variants(id,product_id,label,unit,grams,retail_cents,wholesale_cents,cost_cents,low_stock,shop_price_cents) VALUES(?,?,?,?,?,?,?,?,?,?)")
-            .bind(uuid(), id, v.label, v.unit, v.grams ?? null, v.retailCents, v.wholesaleCents, v.costCents, v.lowStock, v.shopPriceCents),
+            .prepare("INSERT INTO product_variants(id,product_id,label,unit,grams,retail_cents,wholesale_cents,cost_cents,low_stock,shop_price_cents,stock_multiplier,retail_set,wholesale_set) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
+            .bind(uuid(), id, v.label, v.unit, v.grams ?? null, v.retailSet ? v.retailCents : 0, v.wholesaleSet ? v.wholesaleCents : 0, v.costCents, v.lowStock, v.shopPriceCents, v.stockMultiplier, v.retailSet ? 1 : 0, v.wholesaleSet ? 1 : 0),
         ),
       db
-        .prepare("UPDATE products SET name=?,sku=?,barcode=? WHERE id=?")
-        .bind(d.name, d.sku, d.barcode || null, id),
+        .prepare("UPDATE products SET name=?,sku=?,barcode=?,category_id=COALESCE(?,category_id),brand=COALESCE(?,brand),product_type=COALESCE(?,product_type),packaging=COALESCE(?,packaging) WHERE id=?")
+        .bind(d.name, d.sku, d.barcode || null, d.categoryId === undefined ? null : d.categoryId, d.brand ?? null, d.productType ?? null, d.packaging ?? null, id),
+      ...(d.categoryId === null ? [db.prepare("UPDATE products SET category_id=NULL WHERE id=?").bind(id)] : []),
       ...d.variants.filter((v) => v.id).map((v) =>
         db
-          .prepare("UPDATE product_variants SET label=?,unit=?,grams=?,retail_cents=?,wholesale_cents=?,shop_price_cents=?,cost_cents=?,low_stock=? WHERE id=? AND product_id=?")
-          .bind(v.label, v.unit, v.grams ?? null, v.retailCents, v.wholesaleCents, v.shopPriceCents, v.costCents, v.lowStock, v.id, id),
+          .prepare("UPDATE product_variants SET label=?,unit=?,grams=?,retail_cents=?,wholesale_cents=?,shop_price_cents=?,cost_cents=?,low_stock=?,stock_multiplier=?,retail_set=?,wholesale_set=? WHERE id=? AND product_id=?")
+          .bind(v.label, v.unit, v.grams ?? null, v.retailSet ? v.retailCents : 0, v.wholesaleSet ? v.wholesaleCents : 0, v.shopPriceCents, v.costCents, v.lowStock, v.stockMultiplier, v.retailSet ? 1 : 0, v.wholesaleSet ? 1 : 0, v.id, id),
       ),
     ]);
   } catch (error) {
@@ -183,6 +191,44 @@ routes.patch("/products/:id", async (c) => {
     return c.json({ error: /UNIQUE/i.test(msg) ? "SKU or barcode is already used by another product" : msg }, 409);
   }
   await audit(db, p.id, "product.updated", id, JSON.stringify(d));
+  return c.json({ ok: true });
+});
+
+/** Product photo upload (admin). Stored in D1 (small WebP/JPEG/PNG ≤ 400 KB), served at /view/product-image/:id. */
+routes.put("/products/:id/image", async (c) => {
+  const p = current(c);
+  if (!p.admin) return c.json({ error: "Admin only" }, 403);
+  const parsed = z.object({ dataUrl: z.string().max(600_000) }).safeParse(await c.req.json().catch(() => null));
+  const m = parsed.success ? parsed.data.dataUrl.match(/^data:(image\/(?:webp|jpeg|png));base64,([A-Za-z0-9+/=]+)$/) : null;
+  if (!m) return c.json({ error: "Upload a WebP, JPEG or PNG image under 400 KB" }, 400);
+  const db = c.env.DB, id = c.req.param("id"), stamp = now();
+  const exists = await db.prepare("SELECT 1 FROM products WHERE id=?").bind(id).first();
+  if (!exists) return c.json({ error: "Product not found" }, 404);
+  await db.batch([
+    db.prepare("INSERT INTO product_images(product_id,mime,data_base64,updated_at) VALUES(?,?,?,?) ON CONFLICT(product_id) DO UPDATE SET mime=excluded.mime,data_base64=excluded.data_base64,updated_at=excluded.updated_at").bind(id, m[1], m[2], stamp),
+    db.prepare("UPDATE products SET image_url=? WHERE id=?").bind(`/view/product-image/${id}?v=${Date.parse(stamp)}`, id),
+  ]);
+  await audit(db, p.id, "product.image", id);
+  return c.json({ ok: true });
+});
+routes.delete("/products/:id/image", async (c) => {
+  const p = current(c);
+  if (!p.admin) return c.json({ error: "Admin only" }, 403);
+  const db = c.env.DB, id = c.req.param("id");
+  await db.batch([db.prepare("DELETE FROM product_images WHERE product_id=?").bind(id), db.prepare("UPDATE products SET image_url=NULL WHERE id=?").bind(id)]);
+  return c.json({ ok: true });
+});
+routes.get("/categories", async (c) => c.json((await c.env.DB.prepare("SELECT id,name FROM categories ORDER BY name").all()).results));
+routes.post("/categories", async (c) => {
+  if (!current(c).admin) return c.json({ error: "Admin only" }, 403);
+  const d = z.object({ id: z.string().max(64).optional(), name: safe }).safeParse(await c.req.json().catch(() => null));
+  if (!d.success) return c.json({ error: "Enter a category name" }, 400);
+  try {
+    if (d.data.id) await c.env.DB.prepare("UPDATE categories SET name=? WHERE id=?").bind(d.data.name, d.data.id).run();
+    else await c.env.DB.prepare("INSERT INTO categories(id,name) VALUES(?,?)").bind(uuid(), d.data.name).run();
+  } catch {
+    return c.json({ error: "That category name already exists" }, 409);
+  }
   return c.json({ ok: true });
 });
 
@@ -200,6 +246,7 @@ routes.delete("/products/:id", async (c) => {
       db.prepare("DELETE FROM stock_balance_status WHERE variant_id IN (SELECT id FROM product_variants WHERE product_id=?)").bind(id),
       db.prepare("DELETE FROM stock_balances WHERE variant_id IN (SELECT id FROM product_variants WHERE product_id=?)").bind(id),
       db.prepare("DELETE FROM product_variants WHERE product_id=?").bind(id),
+      db.prepare("DELETE FROM product_images WHERE product_id=?").bind(id),
       db.prepare("DELETE FROM products WHERE id=?").bind(id),
     ]);
     await audit(db, p.id, "product.deleted", id, product.name);

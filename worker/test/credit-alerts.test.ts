@@ -32,9 +32,9 @@ function setupTestDb() {
   db.prepare('INSERT INTO users(id, name, email, password_hash, role_id, active, created_at) VALUES(?,?,?,?,?,?,?)').run('rep-1', 'Nimal Rep', 'rep@example.lk', 'hash', 'sales_rep', 1, now);
 
   // Insert customers (high credit limit for multi-invoice testing)
-  db.prepare('INSERT INTO customers VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
+  db.prepare('INSERT INTO customers(id,shop_name,owner_name,phone,whatsapp,address,location,type,credit_limit_cents,credit_days,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
     .run('cust-1', 'Peiris Stores', 'Sunil Peiris', '0771234567', '0771234567', 'Galle Rd, Colombo', 'Colombo', 'wholesale', 50000000, 30, 1, now);
-  db.prepare('INSERT INTO customers VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
+  db.prepare('INSERT INTO customers(id,shop_name,owner_name,phone,whatsapp,address,location,type,credit_limit_cents,credit_days,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
     .run('cust-2', 'Kandy Super', 'Anura Kumara', '0719876543', '0719876543', 'Kandy Rd, Kandy', 'Kandy', 'wholesale', 30000000, 30, 1, now);
 
   return { db, now };

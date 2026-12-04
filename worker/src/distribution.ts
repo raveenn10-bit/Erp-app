@@ -23,7 +23,7 @@ const discount = z.object({
 const invoiceLine = z.object({
   variantId: z.string().min(1),
   quantity: z.number().int().positive(),
-  priceType: z.enum(["wholesale", "retail", "shop"]),
+  priceType: z.enum(["wholesale", "retail", "shop", "special"]),
   discount: discount.optional(),
 });
 const billingInput = z.object({
@@ -108,19 +108,33 @@ async function validateRouteSource(
   if(route.stock_warehouse_id!==warehouseId) throw new Error("Use the assigned vehicle stock location");
 }
 
+export type CreditPolicy = { allowFullCredit: boolean; minUpfrontType: "none" | "fixed" | "percent"; minUpfrontValue: number };
+export const DEFAULT_CREDIT_POLICY: CreditPolicy = { allowFullCredit: true, minUpfrontType: "none", minUpfrontValue: 0 };
+export async function creditPolicy(db: D1Database): Promise<CreditPolicy> {
+  const r = await db.prepare("SELECT value FROM system_settings WHERE key='credit_policy'").first<{ value: string }>();
+  try {
+    return { ...DEFAULT_CREDIT_POLICY, ...(r ? JSON.parse(r.value) : {}) };
+  } catch {
+    return DEFAULT_CREDIT_POLICY;
+  }
+}
+
 type VariantRow = {
   id: string;
   retail_cents: number;
   wholesale_cents: number;
   shop_price_cents: number;
   cost_cents: number;
+  stock_multiplier: number;
+  retail_set: number;
+  wholesale_set: number;
 };
 async function variants(db: D1Database, ids: string[]) {
   const rows = new Map<string, VariantRow>();
   for (const id of ids) {
     const row = await db
       .prepare(
-        "SELECT v.id,v.retail_cents,v.wholesale_cents,v.shop_price_cents,v.cost_cents FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=? AND p.active=1",
+        "SELECT v.id,v.retail_cents,v.wholesale_cents,v.shop_price_cents,v.cost_cents,v.stock_multiplier,v.retail_set,v.wholesale_set FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=? AND p.active=1",
       )
       .bind(id)
       .first<VariantRow>();
@@ -130,7 +144,14 @@ async function variants(db: D1Database, ids: string[]) {
   return rows;
 }
 
-function selectedPrice(v: VariantRow, type: "wholesale" | "retail" | "shop") {
+function selectedPrice(v: VariantRow, type: "wholesale" | "retail" | "shop" | "special", special?: Map<string, number>) {
+  if (type === "special") {
+    const sp = special?.get(v.id);
+    if (sp !== undefined) return sp;
+    type = "wholesale"; // product not in the customer's package → normal wholesale price
+  }
+  if (type === "retail" && !v.retail_set) throw new Error("Retail price not set for this product. Ask the admin to set it.");
+  if (type === "wholesale" && !v.wholesale_set) throw new Error("Wholesale price not set for this product. Ask the admin to set it.");
   const price =
     type === "retail"
       ? v.retail_cents
@@ -181,11 +202,19 @@ async function postInvoice(
   }
   const customer = await db
     .prepare(
-      "SELECT id,credit_days,credit_limit_cents,whatsapp,phone FROM customers WHERE id=? AND active=1",
+      "SELECT c.id,c.credit_days,c.credit_limit_cents,c.whatsapp,c.phone,c.is_special,c.pricing_package_id,c.allow_full_credit,pp.name AS package_name FROM customers c LEFT JOIN pricing_packages pp ON pp.id=c.pricing_package_id AND pp.active=1 WHERE c.id=? AND c.active=1",
     )
     .bind(input.customerId)
-    .first<{ id: string; credit_days: number; credit_limit_cents: number; whatsapp: string; phone: string }>();
+    .first<{ id: string; credit_days: number; credit_limit_cents: number; whatsapp: string; phone: string; is_special: number; pricing_package_id: string | null; allow_full_credit: number | null; package_name: string | null }>();
   if (!customer) throw new Error("Customer unavailable");
+  // Special customer: prices from the assigned package (stored on each line, so later package changes never touch old bills).
+  const specialPrices = new Map<string, number>();
+  if (customer.is_special && customer.package_name && customer.pricing_package_id) {
+    const pr = await db.prepare("SELECT variant_id,price_cents FROM pricing_package_prices WHERE package_id=?").bind(customer.pricing_package_id).all<{ variant_id: string; price_cents: number }>();
+    for (const r of pr.results) specialPrices.set(r.variant_id, r.price_cents);
+  }
+  if (input.items.some((x) => x.priceType === "special") && !customer.is_special)
+    throw new Error("Special prices are only for Special Customers");
   const scope = await checkScope(c, p, input.customerId, stockWarehouseId);
   if (scope) return { response: scope };
   const rows = await variants(
@@ -194,9 +223,10 @@ async function postInvoice(
   );
   const calculated = input.items.map((item) => {
     const variant = rows.get(item.variantId)!;
-    const unitPriceCents = selectedPrice(variant, item.priceType);
+    const unitPriceCents = selectedPrice(variant, item.priceType, specialPrices);
     return {
       ...item,
+      stockMultiplier: Math.max(1, variant.stock_multiplier || 1),
       unitPriceCents,
       costCents: variant.cost_cents,
       shopPriceCents: variant.shop_price_cents,
@@ -218,6 +248,14 @@ async function postInvoice(
   if (outstanding > 0) {
     if (customer.credit_days === 0)
       throw new Error("Customer has no credit terms");
+    // Admin credit policy: full credit allowed? minimum upfront payment?
+    const policy = await creditPolicy(db);
+    const fullCreditOk = customer.allow_full_credit ?? (policy.allowFullCredit ? 1 : 0);
+    if (input.amountPaidCents === 0 && !fullCreditOk)
+      throw new Error("Full credit is not allowed for this shop. Take a payment now.");
+    const min = policy.minUpfrontType === "percent" ? Math.ceil((totals.totalCents * policy.minUpfrontValue) / 100) : policy.minUpfrontType === "fixed" ? Math.min(policy.minUpfrontValue, totals.totalCents) : 0;
+    if (input.amountPaidCents < min && !(input.amountPaidCents === 0 && customer.allow_full_credit === 1))
+      throw new Error(`Minimum payment now is Rs ${(min / 100).toFixed(2)} (credit policy).`);
     const maximum = dueDate(input.invoiceDate, customer.credit_days);
     due = input.dueAt || maximum;
     if (due < input.invoiceDate || due > maximum)
@@ -279,7 +317,7 @@ async function postInvoice(
     statements.push(
       db
         .prepare(
-          `INSERT INTO invoice_items(id,invoice_id,variant_id,quantity,unit_price_cents,cost_cents,line_cents,price_type,item_discount_cents,shop_price_cents) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+          `INSERT INTO invoice_items(id,invoice_id,variant_id,quantity,unit_price_cents,cost_cents,line_cents,price_type,item_discount_cents,shop_price_cents,stock_multiplier) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
         )
         .bind(
           uuid(),
@@ -292,6 +330,7 @@ async function postInvoice(
           item.priceType,
           itemDiscount,
           item.shopPriceCents,
+          item.stockMultiplier,
         ),
     );
     if (!skipStock) {
@@ -306,7 +345,7 @@ async function postInvoice(
             item.variantId,
             stockWarehouseId,
             null,
-            item.quantity,
+            item.quantity * item.stockMultiplier, // catering: 1 billed = 10 stock units
             "sale",
             id,
             created,
@@ -318,10 +357,12 @@ async function postInvoice(
           .prepare(
             "UPDATE stock_balances SET quantity=quantity-? WHERE warehouse_id=? AND variant_id=?",
           )
-          .bind(item.quantity, stockWarehouseId, item.variantId),
+          .bind(item.quantity * item.stockMultiplier, stockWarehouseId, item.variantId),
       );
     }
   }
+  if (customer.is_special)
+    statements.push(db.prepare("UPDATE invoices SET special_customer=1,pricing_package_name=? WHERE id=?").bind(customer.package_name || "", id));
   if (input.amountPaidCents)
     statements.push(
       db
@@ -716,7 +757,7 @@ routes.post("/free-issues", async (c) => {
             item.variantId,
             d.warehouseId,
             null,
-            item.quantity,
+            item.quantity * Math.max(1, v.stock_multiplier || 1),
             "free_issue",
             id,
             stamp,
@@ -728,7 +769,7 @@ routes.post("/free-issues", async (c) => {
           .prepare(
             "UPDATE stock_balances SET quantity=quantity-? WHERE warehouse_id=? AND variant_id=?",
           )
-          .bind(item.quantity, d.warehouseId, item.variantId),
+          .bind(item.quantity * Math.max(1, v.stock_multiplier || 1), d.warehouseId, item.variantId),
       );
     }
   }
@@ -762,7 +803,7 @@ routes.post("/free-issues/:id/confirm", async (c) => {
   const items = (
     await db
       .prepare(
-        "SELECT variant_id,quantity FROM free_issue_items WHERE free_issue_id=?",
+        "SELECT fi.variant_id,fi.quantity*COALESCE(v.stock_multiplier,1) AS quantity FROM free_issue_items fi JOIN product_variants v ON v.id=fi.variant_id WHERE fi.free_issue_id=?",
       )
       .bind(id)
       .all<{ variant_id: string; quantity: number }>()

@@ -136,7 +136,7 @@ export function testReceiptModel(businessName = 'PRINTER TEST'): InvoiceModel {
     ],
     freeValue: 18000, freeCount: 1,
     freeIssue: [{ size: '50g', qty: 0, items: [] }, { size: '100g', qty: 1, items: ['Sample tea'] }, { size: '200g', qty: 0, items: [] }],
-    repName: '', ownerName: '',
+    repName: '', ownerName: '', special: false, packageName: '', payType: 'Cash',
     showShopPrice: false, showCustomerWhatsapp: false,
     subtotal: 225000, itemDiscount: 0, invoiceDiscount: 0, total: 225000, paid: 225000, outstanding: 0,
   };

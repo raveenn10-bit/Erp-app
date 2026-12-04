@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Pencil, Trash2, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { toast } from "@/lib/native";
+import { productImage } from "@/components/pos";
 
 /** Two-step inline confirm: first tap arms, second tap runs. No browser dialogs. */
 export function ConfirmButton({
@@ -124,7 +125,31 @@ type VariantEdit = {
   shop_price_cents: number;
   cost_cents: number;
   low_stock: number;
+  stock_multiplier?: number;
+  retail_set?: number;
+  wholesale_set?: number;
 };
+type ProductEdit = { name: string; sku: string; barcode: string | null; category_id?: string | null; brand?: string; product_type?: string; packaging?: string; image_url?: string | null };
+
+/** Shrink a photo to ≤ 600 px WebP in the browser before upload (keeps D1 small). */
+async function toWebp(file: File): Promise<string> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const k = Math.min(1, 600 / Math.max(img.width, img.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+    const ctx = c.getContext("2d")!;
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    let q = 0.82, out = c.toDataURL("image/webp", q);
+    if (!out.startsWith("data:image/webp")) out = c.toDataURL("image/jpeg", q);
+    while (out.length > 520_000 && q > 0.4) { q -= 0.12; out = c.toDataURL(out.startsWith("data:image/webp") ? "image/webp" : "image/jpeg", q); }
+    return out;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
 
 function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   if (typeof document === "undefined") return null;
@@ -152,8 +177,23 @@ function ProductEditDialog({ id, onClose }: { id: string; onClose: () => void })
   const client = useQueryClient();
   const q = useQuery({
     queryKey: ["product-edit", id],
-    queryFn: () => api<{ product: { name: string; sku: string; barcode: string | null }; variants: VariantEdit[] }>(`/products/${id}`),
+    queryFn: () => api<{ product: ProductEdit; variants: VariantEdit[] }>(`/products/${id}`),
   });
+  const cats = useQuery({ queryKey: ["categories"], queryFn: () => api<Array<{ id: string; name: string }>>("/categories") });
+  const [imgBusy, setImgBusy] = useState(false);
+  async function upload(file?: File | null) {
+    if (!file) return;
+    setImgBusy(true);
+    try {
+      await api(`/products/${id}/image`, { method: "PUT", body: JSON.stringify({ dataUrl: await toWebp(file) }) });
+      toast("Photo saved");
+      await client.invalidateQueries();
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setImgBusy(false);
+    }
+  }
   const [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [added, setAdded] = useState<string[]>([]),
@@ -171,6 +211,10 @@ function ProductEditDialog({ id, onClose }: { id: string; onClose: () => void })
         method: "PATCH",
         body: JSON.stringify({
           name: g("name"),
+          categoryId: g("categoryId") || null,
+          brand: g("brand"),
+          productType: g("productType"),
+          packaging: g("packaging"),
           sku: g("sku"),
           barcode: g("barcode") || null,
           removeVariantIds: removed,
@@ -184,6 +228,9 @@ function ProductEditDialog({ id, onClose }: { id: string; onClose: () => void })
             shopPriceCents: toCents(g(`${vid}.shop`)),
             costCents: toCents(g(`${vid}.cost`)),
             lowStock: Math.max(0, Math.round(Number(g(`${vid}.low`)) || 0)),
+            stockMultiplier: Math.min(1000, Math.max(1, Math.round(Number(g(`${vid}.mult`)) || 1))),
+            retailSet: f.get(`${vid}.retailSet`) === "on",
+            wholesaleSet: f.get(`${vid}.wholesaleSet`) === "on",
           })),
         }),
       });
@@ -216,8 +263,39 @@ function ProductEditDialog({ id, onClose }: { id: string; onClose: () => void })
               Barcode
               <input name="barcode" defaultValue={q.data.product.barcode || ""} />
             </label>
+            <label>
+              Category
+              <select name="categoryId" defaultValue={q.data.product.category_id || ""}>
+                <option value="">— None —</option>
+                {(cats.data || []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            </label>
+            <label>
+              Brand
+              <input name="brand" defaultValue={q.data.product.brand || ""} placeholder="Nugathalawa" />
+            </label>
+            <label>
+              Product type
+              <input name="productType" defaultValue={q.data.product.product_type || ""} placeholder="Tea bags / BOPF / Milk tea…" />
+            </label>
+            <label>
+              Packaging
+              <input name="packaging" defaultValue={q.data.product.packaging || ""} placeholder="pouch / bag / bottle / bucket / carton" />
+            </label>
           </div>
-          {[...q.data.variants.filter((v) => !removed.includes(v.id)), ...added.map((id) => ({ id, label: "", unit: "pack", grams: null, retail_cents: 0, wholesale_cents: 0, shop_price_cents: 0, cost_cents: 0, low_stock: 0, isNew: true }))].map((v) => (
+          <div className="prod-photo">
+            {q.data.product.image_url ? <img src={productImage(q.data.product.image_url)} alt="" /> : <span className="muted">No photo</span>}
+            <label className="secondary small prod-photo-btn">
+              {imgBusy ? "Uploading…" : q.data.product.image_url ? "Replace photo" : "Upload photo"}
+              <input type="file" accept="image/*" hidden disabled={imgBusy} onChange={(e) => upload(e.target.files?.[0])} />
+            </label>
+            {q.data.product.image_url && (
+              <button type="button" className="secondary small" disabled={imgBusy} onClick={async () => { await api(`/products/${id}/image`, { method: "DELETE" }); await client.invalidateQueries(); }}>
+                Remove photo
+              </button>
+            )}
+          </div>
+          {[...q.data.variants.filter((v) => !removed.includes(v.id)), ...added.map((id) => ({ id, label: "", unit: "pack", grams: null, retail_cents: 0, wholesale_cents: 0, shop_price_cents: 0, cost_cents: 0, low_stock: 0, stock_multiplier: 1, retail_set: 1, wholesale_set: 1, isNew: true }))].map((v) => (
             <fieldset key={v.id} className="variant-edit">
               <legend>
                 {"isNew" in v ? "New pack size · අලුත්" : v.label}{" "}
@@ -261,6 +339,16 @@ function ProductEditDialog({ id, onClose }: { id: string; onClose: () => void })
                 <label>
                   Low stock alert
                   <input name={`${v.id}.low`} type="number" min="0" defaultValue={v.low_stock} />
+                </label>
+                <label>
+                  Stock per billed unit (catering = 10)
+                  <input name={`${v.id}.mult`} type="number" min="1" max="1000" defaultValue={v.stock_multiplier || 1} />
+                </label>
+                <label className="check-field">
+                  <input type="checkbox" name={`${v.id}.retailSet`} defaultChecked={v.retail_set !== 0} /> Retail price is set
+                </label>
+                <label className="check-field">
+                  <input type="checkbox" name={`${v.id}.wholesaleSet`} defaultChecked={v.wholesale_set !== 0} /> Wholesale price is set
                 </label>
               </div>
             </fieldset>
