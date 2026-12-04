@@ -141,6 +141,8 @@ type Invoice = {
   due_at: string | null;
   status: string;
   created_at: string;
+  discount_cents?: number;
+  special_customer?: number;
 };
 type Stock = {
   warehouse_id: string;
@@ -1392,9 +1394,10 @@ function TransactionList({
                 {(i.shop_name || "?").slice(0, 1).toUpperCase()}
               </span>
               <span className="txn-body">
-                <b>{i.shop_name}</b>
+                <b>{i.special_customer ? <span className="hl-special">★ </span> : null}{i.shop_name}</b>
                 <small>
                   {i.number} · {String(i.created_at).slice(0, 10)}
+                  {i.discount_cents ? <span className="hl-chip hl-discount">− {money(i.discount_cents)}</span> : null}
                 </small>
               </span>
               <span className="txn-amount">
@@ -1485,9 +1488,12 @@ function InvoiceTable({
                   <strong>{i.number}</strong>
                 )}
               </td>
-              <td>{i.shop_name}</td>
-              <td>{money(i.total_cents)}</td>
-              <td>{money(i.total_cents - i.paid_cents)}</td>
+              <td>
+                {i.special_customer ? <span className="hl-chip hl-special">★ Special</span> : null} {i.shop_name}
+                {i.discount_cents ? <span className="hl-chip hl-discount">Disc − {money(i.discount_cents)}</span> : null}
+              </td>
+              <td><b className="hl-total">{money(i.total_cents)}</b></td>
+              <td>{i.status !== "cancelled" && i.total_cents > i.paid_cents ? <span className="hl-chip hl-credit">{money(i.total_cents - i.paid_cents)}</span> : <span className="hl-chip hl-paid">Paid</span>}</td>
               <td>{i.due_at || "Paid"}</td>
               <td>
                 <span className={`badge ${i.status === "cancelled" ? "danger" : i.due_at ? "due" : ""}`}>

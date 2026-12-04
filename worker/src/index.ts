@@ -1088,7 +1088,7 @@ app.get("/api/invoices", async (c) => {
   return c.json(
     (
       await c.env.DB.prepare(
-        `SELECT i.id,i.number,i.total_cents,i.paid_cents,i.due_at,i.status,i.created_at,c.shop_name FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE (?=1 OR i.rep_id=?) ORDER BY i.created_at DESC LIMIT 200`,
+        `SELECT i.id,i.number,i.total_cents,i.paid_cents,i.due_at,i.status,i.created_at,c.shop_name,(i.item_discount_cents+i.invoice_discount_cents) AS discount_cents,i.special_customer FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE (?=1 OR i.rep_id=?) ORDER BY i.created_at DESC LIMIT 200`,
       )
         .bind(p.admin, p.id)
         .all()

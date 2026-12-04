@@ -258,7 +258,7 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
           <div key={r.variantId} className={`pos-line ${r.short ? 'short' : ''}`}>
             <div className="pos-line-name">
               <b>{r.p?.name}</b>
-              <small>{r.p?.label} · {r.unit === null ? <em className="pos-noprice">Price not set</em> : money(r.unit)}{mult(r.p) > 1 ? ` · 1 = ${mult(r.p)} stock` : ''}</small>
+              <small>{r.p?.label} · {r.unit === null ? <em className="pos-noprice">Price not set</em> : <span className={`hl-chip pt-chip-${mode}`}>{mode === 'special' ? '★ ' : ''}{money(r.unit)}</span>}{mult(r.p) > 1 ? ` · 1 = ${mult(r.p)} stock` : ''}</small>
               {r.free > 0 && <small className="pos-free"><Gift size={11} /> + {r.free} free issue</small>}
               {r.short && <small className="pos-short">Stock {r.have}, needs {r.need}</small>}
             </div>
@@ -378,13 +378,18 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
                   {n > 0 && <span className="pos-card-count">{n}</span>}
                 </button>
                 <div className="pos-card-body">
-                  <b className="pos-card-name">{p.name}</b>
-                  <span className="pos-card-pack">{p.label}{p.sku ? ` · ${p.sku}` : ''}</span>
-                  <span className="pos-card-price">
+                  <b className="pos-card-name" title={p.name}>{p.name}</b>
+                  <div className="pos-card-tags">
+                    <span className="pos-tag weight">{p.label}</span>
+                    {p.sku && <span className="pos-tag sku">{p.sku}</span>}
+                    {m > 1 && <span className="pos-tag mult">×{m}</span>}
+                  </div>
+                  <div className={`pos-card-price pt-${mode}`}>
+                    <span className="pos-price-type">{mode === 'special' ? '★ Special' : mode === 'retail' ? 'Retail' : 'Wholesale'}</span>
                     {u === null ? <em className="pos-noprice">Price not set</em> : <b>{money(u)}</b>}
-                    {mode !== 'retail' && p.retail_set !== 0 && <small>R {money(p.retail_cents)}</small>}
-                  </span>
-                  <span className={`pos-card-stock ${st <= 0 ? 'none' : ''}`}>Stock {st}{m > 1 ? ` · ${Math.floor(st / m)} sellable` : ''}</span>
+                    {mode !== 'retail' && p.retail_set !== 0 && <small>Retail {money(p.retail_cents)}</small>}
+                  </div>
+                  <span className={`pos-card-stock ${st <= 0 ? 'none' : st <= 10 ? 'low' : 'ok'}`}>{st <= 0 ? 'Out of stock' : `In stock ${st}`}{m > 1 && st > 0 ? ` · ${Math.floor(st / m)} sellable` : ''}</span>
                   <div className="pos-stepper sm">
                     <button type="button" onClick={() => setQty(p.variant_id, n - 1)} disabled={!n} aria-label="Less"><Minus size={13} /></button>
                     <input inputMode="numeric" value={n || ''} placeholder="0" disabled={u === null} onChange={(e) => setQty(p.variant_id, Number(e.target.value.replace(/\D/g, '')) || 0)} aria-label="Quantity" />

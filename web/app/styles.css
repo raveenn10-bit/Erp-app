@@ -1466,7 +1466,6 @@ tr.voided td { opacity: .55; text-decoration: line-through; }
 /* Tablet (600–860px, e.g. Galaxy Tab portrait): products 4 across, bill always visible on the right. */
 @media (min-width: 600px) and (max-width: 860px) {
   .pos { grid-template-columns: minmax(0, 1fr) 290px; gap: 10px; padding-bottom: 0; }
-  .pos-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
   .pos-card { border-radius: 12px; }
   .pos-card-img { padding: 4px; }
   .pos-card-body { padding: 6px 6px 8px; gap: 2px; }
@@ -1491,8 +1490,6 @@ tr.voided td { opacity: .55; text-decoration: line-through; }
   .pos-totals .grand { font-size: 17px; }
 }
 /* Desktop: 4 product columns next to the bill. */
-@media (min-width: 861px) { .pos-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
-@media (min-width: 1500px) { .pos-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
 /* Phone: 2 bigger cards, bill opens from the green bar. */
 @media (max-width: 599px) { .pos-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 /* Keep every POS box inside its column on all screen sizes. */
@@ -1502,3 +1499,42 @@ tr.voided td { opacity: .55; text-decoration: line-through; }
 .pos-card-name { overflow-wrap: anywhere; }
 .pos-stepper.sm { width: 100%; grid-template-columns: 30px minmax(0, 1fr) 30px; }
 .pos-row > input, .pos-row > select { min-width: 0; }
+
+/* ---- POS v3: 3 products per row (2 on narrow phones), sized by the space the product area really has ---- */
+.pos-main { container-type: inline-size; container-name: posmain; }
+.pos-grid { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 12px; }
+@container posmain (max-width: 430px) { .pos-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 10px; } }
+.pos-card-img { aspect-ratio: 4 / 3; padding: 8px; }
+.pos-card-body { padding: 10px 12px 12px !important; gap: 6px !important; }
+.pos-card-name { font-size: 14px !important; line-height: 1.3; min-height: 2.6em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.pos-card-tags { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.pos-tag { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.pos-tag.weight { background: #e8f5ee; color: #1f7a4d; } .pos-tag.sku { background: #f1f4f3; color: #5b6b67; font-weight: 600; } .pos-tag.mult { background: #ede7fe; color: #6d28d9; }
+.pos-card-price { display: grid !important; gap: 1px; padding: 6px 8px; border-radius: 10px; background: #f0faf4; }
+.pos-card-price.pt-retail { background: #eef4ff; } .pos-card-price.pt-special { background: #fdf6e3; }
+.pos-price-type { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; color: #1f7a4d; }
+.pt-retail .pos-price-type, .pt-retail b { color: #2563eb !important; } .pt-special .pos-price-type, .pt-special b { color: #8a6400 !important; }
+.pos-card-price b { font-size: 16px !important; line-height: 1.2; }
+.pos-card-price small { font-size: 11px !important; color: var(--brand-text-muted); display: block !important; }
+.pos-card-stock { font-size: 11.5px !important; font-weight: 700; justify-self: start; padding: 2px 8px; border-radius: 999px; }
+.pos-card-stock.ok { background: #e7f8ec; color: #15803d; } .pos-card-stock.low { background: #fff1de; color: #b45309; } .pos-card-stock.none { background: #fdecea; color: var(--pos-red); }
+.pos-stepper.sm { grid-template-columns: 36px minmax(0, 1fr) 36px !important; } .pos-stepper.sm button { min-height: 38px !important; }
+
+/* Bill panel: always beside the products from 600px up, stays in view and scrolls inside itself. */
+@media (min-width: 600px) and (max-width: 860px) {
+  .pos { grid-template-columns: minmax(0, 1fr) clamp(260px, 38vw, 320px) !important; }
+  .pos-cart-wrap, .pos-cart-wrap.open { top: 72px !important; align-self: start; }
+  .pos-cart { max-height: calc(100dvh - 72px - 96px - env(safe-area-inset-bottom)) !important; overscroll-behavior: contain; }
+  .pos-card-img { padding: 6px; }
+  .pos-card-body { padding: 8px 8px 10px !important; gap: 5px !important; }
+  .pos-card-name { font-size: 12.5px !important; }
+  .pos-card-price b { font-size: 14px !important; }
+}
+@media (min-width: 861px) { .pos { grid-template-columns: minmax(0, 1fr) clamp(320px, 30vw, 400px) !important; } .pos-cart { max-height: calc(100dvh - 120px) !important; overscroll-behavior: contain; } }
+
+/* Highlights in the app (printed invoice / PDF are unchanged). */
+.hl-chip { display: inline-flex; align-items: center; gap: 3px; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 800; margin-left: 6px; white-space: nowrap; }
+.hl-discount { background: #fff1de; color: #b45309; } .hl-credit { background: #fdecea; color: #c0392b; margin-left: 0; } .hl-paid { background: #e7f8ec; color: #15803d; margin-left: 0; } .hl-special { background: #fdf3d7; color: #8a6400; margin-left: 0; }
+span.hl-special:not(.hl-chip) { background: none; color: #b8860b; }
+.hl-total { color: #0f766e; }
+.pt-chip-wholesale { background: #e7f8ec; color: #15803d; margin-left: 0; } .pt-chip-retail { background: #eef4ff; color: #2563eb; margin-left: 0; } .pt-chip-special { background: #fdf3d7; color: #8a6400; margin-left: 0; }
