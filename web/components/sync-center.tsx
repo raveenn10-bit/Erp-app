@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, CheckCircle2, CloudOff, CloudUpload, Loader2, RefreshCw, Trash2, X, XCircle } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 import type { OutboxRow, SyncState } from '@/lib/offline/store';
@@ -26,23 +27,29 @@ export function SyncIndicator() {
   const [s, setS] = useState<SyncState | null>(null);
   const [open, setOpen] = useState(false);
   const [path, setPath] = useState('');
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
   const reduced = useReducedMotion();
   useEffect(() => {
     if (!isNative()) return;
     let off: (() => void) | undefined;
     import('@/lib/offline/store').then(m => { setStore(m); off = m.subscribeSync(setS); m.startSyncEngine().catch(() => {}); });
-    const t = setInterval(() => setPath(location.pathname), 1000); setPath(location.pathname);
+    const t = setInterval(() => { setPath(location.pathname); setSlot(document.getElementById('sync-slot')); }, 1000); setPath(location.pathname); setSlot(document.getElementById('sync-slot'));
     return () => { off?.(); clearInterval(t); };
   }, []);
   if (!store || !s) return null;
   if (path.startsWith('/login') && !s.pending && !s.conflicts && !s.failed) return null;
   const l = label(s); const Icon = ICON[l.tone];
+  // Inside the app the chip sits in the top bar (next to the bell) so it never covers buttons.
+  // When all is synced it shrinks to a small green tick; other states show a short label.
+  const chip = (
+    <motion.button type="button" className={`sync-chip t-${l.tone} ${slot ? 'in-bar' : ''}`} onClick={() => setOpen(true)} aria-label={`Sync status: ${l.text}. Open Sync Center`} title={l.text}
+      initial={reduced ? false : { opacity: 0 }} animate={{ opacity: 1 }}>
+      <Icon size={slot ? 18 : 14} className={l.tone === 'busy' ? 'spin' : ''} aria-hidden />{!(slot && l.tone === 'ok') && <span>{l.text}</span>}
+    </motion.button>
+  );
   return (
     <>
-      <motion.button type="button" className={`sync-chip t-${l.tone}`} onClick={() => setOpen(true)} aria-label={`Sync status: ${l.text}. Open Sync Center`}
-        initial={reduced ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
-        <Icon size={14} className={l.tone === 'busy' ? 'spin' : ''} aria-hidden /> <span>{l.text}</span>
-      </motion.button>
+      {slot ? createPortal(chip, slot) : chip}
       {open && <SyncCenter store={store} s={s} close={() => setOpen(false)} />}
     </>
   );

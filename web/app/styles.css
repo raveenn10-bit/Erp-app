@@ -1546,3 +1546,10 @@ span.hl-special:not(.hl-chip) { background: none; color: #b8860b; }
 .pos-pricetype button.pt-wholesale.on { background: #1f7a4d; color: #fff; } .pos-pricetype button.pt-retail.on { background: #2563eb; color: #fff; } .pos-pricetype button.pt-special.on { background: #b8860b; color: #fff; }
 .pos-pricetype button:disabled { opacity: .35; cursor: not-allowed; }
 @media (min-width: 600px) and (max-width: 860px) { .pos-pricetype button { font-size: 12px; min-height: 40px; } }
+
+/* Sync status lives in the top bar (never over the POS buttons). */
+.sync-slot { display: inline-flex; align-items: center; min-width: 0; }
+.sync-slot:empty { display: none; }
+.sync-chip.in-bar { position: static; box-shadow: none; min-height: 40px !important; max-width: 38vw; padding: 6px 10px; }
+.sync-chip.in-bar.t-ok { width: 40px; height: 40px; padding: 0; justify-content: center; border-radius: 50%; background: #e7f8ec; border-color: #bfe8cc; }
+@media (max-width: 480px) { .sync-chip.in-bar span { max-width: 22vw; } }

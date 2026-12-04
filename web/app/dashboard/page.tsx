@@ -466,6 +466,7 @@ function Workspace() {
             </div>
           </div>
           <div className="topbar-right">
+            <span id="sync-slot" className="sync-slot" />
             <NotificationBellAndDrawer
               onViewInvoice={setInvoiceId}
               onViewCustomer={setCustomerAccountId}
