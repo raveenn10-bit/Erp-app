@@ -280,12 +280,12 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
         <label className="pos-label"><Tag size={14} /> Price type · මිල වර්ගය</label>
         <div className="pos-pricetype" role="radiogroup" aria-label="Price type">
           {(['wholesale', 'retail', 'special'] as Mode[]).map((m) => (
-            <button type="button" key={m} role="radio" aria-checked={mode === m} className={`pt-${m} ${mode === m ? 'on' : ''}`} disabled={m === 'special' && !special} title={m === 'special' && !special ? 'Choose a Special Customer to use package prices' : undefined} onClick={() => switchAll(m)}>
+            <button type="button" key={m} role="radio" aria-checked={mode === m} className={`pt-${m} ${mode === m ? 'on' : ''}`} disabled={m === 'special' && !special} title={m === 'special' && !special ? 'Choose a Special Customer to use package prices' : undefined} onClick={() => setMode(m)}>
               {m === 'special' ? <><Crown size={13} /> Special</> : m === 'retail' ? 'Retail' : 'Wholesale'}
             </button>
           ))}
         </div>
-        <small className="muted">{mode === 'special' ? `Package prices${pack ? ` · ${pack.name}` : ''} (items not in the package use wholesale)` : mode === 'retail' ? 'Tapping here moves the whole bill to retail. Use “+ Wholesale” on a product to add a wholesale line too.' : 'Tapping here moves the whole bill to wholesale. Use “+ Retail” on a product to add a retail line too.'}</small>
+        <small className="muted">{mode === 'special' ? `Package prices${pack ? ` · ${pack.name}` : ''} (items not in the package use wholesale)` : mode === 'retail' ? 'New items are added at RETAIL price. Items already in the bill keep their own price.' : 'New items are added at WHOLESALE price. Items already in the bill keep their own price.'}</small>
       </section>
 
       <div className="pos-lines">
@@ -295,6 +295,18 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
             <div className="pos-line-name">
               <b>{r.p?.name}</b>
               <small>{r.p?.label} · {r.unit === null ? <em className="pos-noprice">Price not set</em> : <span className={`hl-chip pt-chip-${r.pt}`}>{r.pt === 'special' ? '★ Special ' : r.pt === 'retail' ? 'R ' : 'W '}{money(r.unit)}</span>}{mult(r.p) > 1 ? ` · 1 = ${mult(r.p)} stock` : ''}</small>
+              {r.p && r.pt !== 'special' && (() => {
+                const o: Mode = r.pt === 'retail' ? 'wholesale' : 'retail';
+                const ou = unit(r.p, o);
+                if (ou === null) return null;
+                const ok2 = keyOf(r.variantId, o);
+                return (
+                  <span className="pos-line-alt">
+                    <button type="button" className={`pt-chip-${o}`} onClick={() => setQty(ok2, (cart[ok2] || 0) + 1)}><Plus size={12} /> Add {o === 'retail' ? 'Retail' : 'Wholesale'} {money(ou)}</button>
+                    <button type="button" className="swap" onClick={() => setCart((c) => { const n = { ...c }; const q = n[r.key] || 0; delete n[r.key]; n[ok2] = (n[ok2] || 0) + q; return n; })}>⇄ Change to {o === 'retail' ? 'Retail' : 'Wholesale'}</button>
+                  </span>
+                );
+              })()}
               {r.free > 0 && <small className="pos-free"><Gift size={11} /> + {r.free} free issue</small>}
               {r.short && <small className="pos-short">Stock {r.have}, needs {r.need}</small>}
             </div>
@@ -380,7 +392,7 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
           <div className="pos-row pos-top-opts">
             <div className="pos-modes" role="radiogroup" aria-label="Price type">
               {(['wholesale', 'retail', ...(special ? ['special'] : [])] as Mode[]).map((m) => (
-                <button type="button" key={m} role="radio" aria-checked={mode === m} className={mode === m ? 'on' : ''} onClick={() => switchAll(m)}>
+                <button type="button" key={m} role="radio" aria-checked={mode === m} className={mode === m ? 'on' : ''} onClick={() => setMode(m)}>
                   {m === 'special' ? <><Crown size={13} /> Special</> : m === 'retail' ? 'Retail' : 'Wholesale'}
                 </button>
               ))}

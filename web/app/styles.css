@@ -1571,3 +1571,7 @@ span.hl-special:not(.hl-chip) { background: none; color: #b8860b; }
 .area-chips { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 100%; }
 .area-chips button { border: 1px solid #bfd3fb; background: #fff; color: #1e40af; border-radius: 999px; padding: 8px 14px; min-height: 40px; font: inherit; font-weight: 700; font-size: 13px; cursor: pointer; }
 .area-chips button.on { background: #2563eb; border-color: #2563eb; color: #fff; }
+
+.pos-line-alt { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.pos-line-alt button { border: 1px dashed currentColor; border-radius: 999px; padding: 5px 10px; min-height: 32px; font: inherit; font-size: 12px; font-weight: 800; cursor: pointer; display: inline-flex; gap: 3px; align-items: center; }
+.pos-line-alt button.swap { color: #5b6b67; background: #fff; border-style: solid; border-color: #d6dfdb; }
