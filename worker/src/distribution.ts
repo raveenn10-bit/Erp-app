@@ -189,7 +189,8 @@ async function postInvoice(
   if (existing) return { existing };
   if (input.replacesInvoiceId && !p.admin)
     throw new Error("Only an admin can edit a posted invoice");
-  if (new Set(input.items.map((x) => x.variantId)).size !== input.items.length)
+  // Same product may appear twice only with different price types (e.g. retail + wholesale in one bill).
+  if (new Set(input.items.map((x) => `${x.variantId}|${x.priceType || ""}`)).size !== input.items.length)
     throw new Error("Duplicate product variants are not allowed");
   let stockWarehouseId = input.warehouseId;
   if (input.routeId) {
@@ -327,6 +328,7 @@ async function postInvoice(
     statements.unshift(...replaced.statements);
   }
   if(input.routeId) statements.push(db.prepare("INSERT INTO distribution_entity_routes(entity_type,entity_id,route_id) VALUES('invoice',?,?)").bind(id,input.routeId));
+  const stockOut = new Map<string, number>();
   for (const item of calculated) {
     const itemDiscount = invoiceTotals([
       {
@@ -354,33 +356,18 @@ async function postInvoice(
           item.stockMultiplier,
         ),
     );
-    if (!skipStock) {
-      const movementId=uuid();
-      statements.push(
-        db
-          .prepare(
-            "INSERT INTO stock_movements(id,variant_id,from_warehouse,to_warehouse,quantity,reason,reference_id,created_at) VALUES(?,?,?,?,?,?,?,?)",
-          )
-          .bind(
-            movementId,
-            item.variantId,
-            stockWarehouseId,
-            null,
-            item.quantity * item.stockMultiplier, // catering: 1 billed = 10 stock units
-            "sale",
-            id,
-            created,
-          ),
-      );
-      if(input.routeId) statements.push(db.prepare("INSERT INTO stock_movement_metadata(movement_id,transaction_reference,actor_id,route_id,transfer_id) VALUES(?,?,?,?,NULL)").bind(movementId,number,p.id,input.routeId));
-      statements.push(
-        db
-          .prepare(
-            "UPDATE stock_balances SET quantity=quantity-? WHERE warehouse_id=? AND variant_id=?",
-          )
-          .bind(item.quantity * item.stockMultiplier, stockWarehouseId, item.variantId),
-      );
-    }
+    // One stock movement per product (the same product can be on two lines: retail + wholesale).
+    if (!skipStock) stockOut.set(item.variantId, (stockOut.get(item.variantId) || 0) + item.quantity * item.stockMultiplier);
+  }
+  for (const [variantId, units] of stockOut) {
+    const movementId = uuid();
+    statements.push(
+      db
+        .prepare("INSERT INTO stock_movements(id,variant_id,from_warehouse,to_warehouse,quantity,reason,reference_id,created_at) VALUES(?,?,?,?,?,?,?,?)")
+        .bind(movementId, variantId, stockWarehouseId, null, units, "sale", id, created), // catering: 1 billed = 10 stock units
+    );
+    if (input.routeId) statements.push(db.prepare("INSERT INTO stock_movement_metadata(movement_id,transaction_reference,actor_id,route_id,transfer_id) VALUES(?,?,?,?,NULL)").bind(movementId, number, p.id, input.routeId));
+    statements.push(db.prepare("UPDATE stock_balances SET quantity=quantity-? WHERE warehouse_id=? AND variant_id=?").bind(units, stockWarehouseId, variantId));
   }
   if (customer.is_special)
     statements.push(db.prepare("UPDATE invoices SET special_customer=1,pricing_package_name=? WHERE id=?").bind(customer.package_name || "", id));

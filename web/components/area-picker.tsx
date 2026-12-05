@@ -40,10 +40,20 @@ export function AreaPicker({ name = 'areaId', defaultValue = '', canCreate = tru
       <span className="area-picker-label"><MapPin size={14} /> Route / Area · ප්‍රදේශය</span>
       <input type="hidden" name={name} value={value} />
       <div className="area-picker-row">
-        <select value={value} onChange={(e) => setValue(e.target.value)} aria-label="Route / area">
-          <option value="">— No route —</option>
-          {list.map((a) => <option key={a.id} value={a.id}>{a.name}{a.active ? '' : ' (hidden)'}</option>)}
-        </select>
+        {list.length > 24 ? (
+          <select value={value} onChange={(e) => setValue(e.target.value)} aria-label="Route / area">
+            <option value="">— No route —</option>
+            {list.map((a) => <option key={a.id} value={a.id}>{a.name}{a.active ? '' : ' (hidden)'}</option>)}
+          </select>
+        ) : (
+          // Simple: tap a route chip to pick it (tap again to clear).
+          <div className="area-chips" role="radiogroup" aria-label="Route / area">
+            {list.map((a) => (
+              <button type="button" key={a.id} role="radio" aria-checked={value === a.id} className={value === a.id ? 'on' : ''} onClick={() => setValue(value === a.id ? '' : a.id)}>📍 {a.name}</button>
+            ))}
+            {!list.length && <span className="muted small">No routes yet — add one →</span>}
+          </div>
+        )}
         {canCreate && !adding && <button type="button" className="secondary" onClick={() => setAdding(true)}><Plus size={15} /> New route</button>}
       </div>
       {adding && (

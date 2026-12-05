@@ -80,12 +80,12 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
   useEffect(() => {
     if (!customer) return;
     if (customer.is_special) {
-      setMode('special');
+      switchAll('special');
       const t = customer.special_discount_type;
       if (t === 'percent') { setDiscType('percent'); setDiscValue(String((customer.special_discount_value || 0) / 100)); }
       else if (t === 'fixed') { setDiscType('fixed'); setDiscValue(String((customer.special_discount_value || 0) / 100)); }
       else setDiscValue('');
-    } else if (mode === 'special') setMode('wholesale');
+    } else if (mode === 'special') switchAll('wholesale');
     if (!customer.credit_days) setPayMode('cash');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [customerId]);
@@ -103,31 +103,45 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
   }, [products, cat, q]);
 
   /** Unit price for the selected mode, or null when that price is not set. */
-  function unit(p: PosProduct): number | null {
-    if (mode === 'special') {
+  function unit(p: PosProduct, pt: Mode = mode): number | null {
+    if (pt === 'special') {
       const sp = specialPrice.get(p.variant_id);
       if (sp !== undefined) return sp;
       return p.wholesale_set === 0 ? null : p.wholesale_cents; // not in the package → wholesale (same as server)
     }
-    if (mode === 'retail') return p.retail_set === 0 ? null : p.retail_cents;
+    if (pt === 'retail') return p.retail_set === 0 ? null : p.retail_cents;
     return p.wholesale_set === 0 ? null : p.wholesale_cents;
   }
   const mult = (p?: PosProduct) => Math.max(1, p?.stock_multiplier || 1);
 
   const rules = useMemo(() => effectiveRules(printSettings.data?.freeIssueRules, products), [printSettings.data, products]);
-  const lines = useMemo(() => Object.entries(cart).filter(([, n]) => n > 0).map(([variantId, quantity]) => ({ variantId, quantity })), [cart]);
-  const free = useMemo(() => (applyFree ? freeForLines(lines, rules) : new Map<string, number>()), [applyFree, lines, rules]);
+  // Cart key = "variantId|priceType" so one bill can hold the same item at retail AND wholesale.
+  const keyOf = (v: string, pt: Mode) => `${v}|${pt}`;
+  const lines = useMemo(() => Object.entries(cart).filter(([, n]) => n > 0).map(([key, quantity]) => {
+    const [variantId, pt] = key.split('|');
+    return { key, variantId, pt: ((pt as Mode) || mode) as Mode, quantity };
+  }), [cart, mode]);
+  const perVariant = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const l of lines) m.set(l.variantId, (m.get(l.variantId) || 0) + l.quantity);
+    return [...m].map(([variantId, quantity]) => ({ variantId, quantity }));
+  }, [lines]);
+  const free = useMemo(() => (applyFree ? freeForLines(perVariant, rules) : new Map<string, number>()), [applyFree, perVariant, rules]);
 
   const calc = useMemo(() => {
     let subtotal = 0, freeCount = 0;
+    const freeGiven = new Set<string>();
     const rows = lines.map((l) => {
       const p = byId.get(l.variantId)!;
-      const u = p ? unit(p) : null;
-      const f = free.get(l.variantId) || 0;
+      const u = p ? unit(p, l.pt) : null;
+      // Free issue counted on the item's total qty; shown once, on its first line.
+      const f = freeGiven.has(l.variantId) ? 0 : free.get(l.variantId) || 0;
+      freeGiven.add(l.variantId);
       freeCount += f;
       const gross = (u ?? 0) * l.quantity;
       subtotal += gross;
-      const need = (l.quantity + f) * mult(p);
+      const total = (perVariant.find((x) => x.variantId === l.variantId)?.quantity || 0) + (free.get(l.variantId) || 0);
+      const need = total * mult(p);
       const have = stockOf.get(l.variantId) ?? 0;
       return { ...l, p, unit: u, free: f, gross, need, have, short: need > have };
     });
@@ -135,7 +149,7 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
     const total = subtotal - discount;
     return { rows, subtotal, discount, total, freeCount, units: lines.reduce((a, l) => a + l.quantity, 0) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lines, byId, free, stockOf, discType, discValue, mode, specialPrice]);
+  }, [lines, perVariant, byId, free, stockOf, discType, discValue, mode, specialPrice]);
 
   const fullCreditOk = customer ? (customer.allow_full_credit ?? (policy.data?.allowFullCredit !== false ? 1 : 0)) === 1 : false;
   const minUpfront = !policy.data || policy.data.minUpfrontType === 'none' ? 0 : policy.data.minUpfrontType === 'percent' ? Math.ceil((calc.total * policy.data.minUpfrontValue) / 100) : Math.min(policy.data.minUpfrontValue, calc.total);
@@ -152,6 +166,15 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
     payMode === 'partial' && paid < minUpfront && customer?.allow_full_credit !== 1 && `Minimum payment now is ${money(minUpfront)}`,
   ].filter(Boolean) as string[];
 
+  /** Bill price-type switch: move every line to that price type. */
+  function switchAll(m: Mode) {
+    setMode(m);
+    setCart((c) => {
+      const next: Record<string, number> = {};
+      for (const [k, n] of Object.entries(c)) { const v = k.split('|')[0]; next[keyOf(v, m)] = (next[keyOf(v, m)] || 0) + n; }
+      return next;
+    });
+  }
   function setQty(id: string, n: number) {
     setCart((c) => {
       const next = { ...c };
@@ -180,7 +203,7 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
   }
   function resume(h: Held) {
     setCustomer(h.customerId);
-    setTimeout(() => { setMode(h.mode); setCart(h.cart); setNote(h.note); }, 0);
+    setTimeout(() => { setMode(h.mode); setCart(Object.fromEntries(Object.entries(h.cart).map(([k, n]) => [k.includes('|') ? k : keyOf(k, h.mode), n]))); setNote(h.note); }, 0);
     const next = held.filter((x) => x.id !== h.id);
     writeHeld(readHeld().filter((x) => x.id !== h.id));
     setHeld(next);
@@ -191,8 +214,8 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
     setBusy(true);
     setError('');
     try {
-      const priceType = mode === 'special' ? 'special' : mode;
       const items = calc.rows.map((r) => {
+        const priceType = r.pt;
         return r.free > 0
           ? { variantId: r.variantId, quantity: r.quantity + r.free, priceType, discount: { type: 'fixed' as const, value: (r.unit ?? 0) * r.free } }
           : { variantId: r.variantId, quantity: r.quantity, priceType };
@@ -257,31 +280,31 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
         <label className="pos-label"><Tag size={14} /> Price type · මිල වර්ගය</label>
         <div className="pos-pricetype" role="radiogroup" aria-label="Price type">
           {(['wholesale', 'retail', 'special'] as Mode[]).map((m) => (
-            <button type="button" key={m} role="radio" aria-checked={mode === m} className={`pt-${m} ${mode === m ? 'on' : ''}`} disabled={m === 'special' && !special} title={m === 'special' && !special ? 'Choose a Special Customer to use package prices' : undefined} onClick={() => setMode(m)}>
+            <button type="button" key={m} role="radio" aria-checked={mode === m} className={`pt-${m} ${mode === m ? 'on' : ''}`} disabled={m === 'special' && !special} title={m === 'special' && !special ? 'Choose a Special Customer to use package prices' : undefined} onClick={() => switchAll(m)}>
               {m === 'special' ? <><Crown size={13} /> Special</> : m === 'retail' ? 'Retail' : 'Wholesale'}
             </button>
           ))}
         </div>
-        <small className="muted">{mode === 'special' ? `Package prices${pack ? ` · ${pack.name}` : ''} (items not in the package use wholesale)` : mode === 'retail' ? 'Retail prices for every item in this bill' : 'Wholesale prices for every item in this bill'}</small>
+        <small className="muted">{mode === 'special' ? `Package prices${pack ? ` · ${pack.name}` : ''} (items not in the package use wholesale)` : mode === 'retail' ? 'Tapping here moves the whole bill to retail. Use “+ Wholesale” on a product to add a wholesale line too.' : 'Tapping here moves the whole bill to wholesale. Use “+ Retail” on a product to add a retail line too.'}</small>
       </section>
 
       <div className="pos-lines">
         {!calc.rows.length && <p className="muted pos-empty">Tap products to add them. · නිෂ්පාදන තෝරන්න.</p>}
         {calc.rows.map((r) => (
-          <div key={r.variantId} className={`pos-line ${r.short ? 'short' : ''}`}>
+          <div key={r.key} className={`pos-line ${r.short ? 'short' : ''}`}>
             <div className="pos-line-name">
               <b>{r.p?.name}</b>
-              <small>{r.p?.label} · {r.unit === null ? <em className="pos-noprice">Price not set</em> : <span className={`hl-chip pt-chip-${mode}`}>{mode === 'special' ? '★ ' : ''}{money(r.unit)}</span>}{mult(r.p) > 1 ? ` · 1 = ${mult(r.p)} stock` : ''}</small>
+              <small>{r.p?.label} · {r.unit === null ? <em className="pos-noprice">Price not set</em> : <span className={`hl-chip pt-chip-${r.pt}`}>{r.pt === 'special' ? '★ Special ' : r.pt === 'retail' ? 'R ' : 'W '}{money(r.unit)}</span>}{mult(r.p) > 1 ? ` · 1 = ${mult(r.p)} stock` : ''}</small>
               {r.free > 0 && <small className="pos-free"><Gift size={11} /> + {r.free} free issue</small>}
               {r.short && <small className="pos-short">Stock {r.have}, needs {r.need}</small>}
             </div>
             <div className="pos-stepper">
-              <button type="button" onClick={() => setQty(r.variantId, r.quantity - 1)} aria-label="Less"><Minus size={14} /></button>
-              <input inputMode="numeric" value={r.quantity} onChange={(e) => setQty(r.variantId, Number(e.target.value.replace(/\D/g, '')) || 0)} aria-label="Quantity" />
-              <button type="button" onClick={() => setQty(r.variantId, r.quantity + 1)} aria-label="More"><Plus size={14} /></button>
+              <button type="button" onClick={() => setQty(r.key, r.quantity - 1)} aria-label="Less"><Minus size={14} /></button>
+              <input inputMode="numeric" value={r.quantity} onChange={(e) => setQty(r.key, Number(e.target.value.replace(/\D/g, '')) || 0)} aria-label="Quantity" />
+              <button type="button" onClick={() => setQty(r.key, r.quantity + 1)} aria-label="More"><Plus size={14} /></button>
             </div>
             <b className="pos-line-amt">{money(r.gross)}</b>
-            <button type="button" className="pos-line-del" onClick={() => setQty(r.variantId, 0)} aria-label="Remove"><Trash2 size={14} /></button>
+            <button type="button" className="pos-line-del" onClick={() => setQty(r.key, 0)} aria-label="Remove"><Trash2 size={14} /></button>
           </div>
         ))}
       </div>
@@ -357,7 +380,7 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
           <div className="pos-row pos-top-opts">
             <div className="pos-modes" role="radiogroup" aria-label="Price type">
               {(['wholesale', 'retail', ...(special ? ['special'] : [])] as Mode[]).map((m) => (
-                <button type="button" key={m} role="radio" aria-checked={mode === m} className={mode === m ? 'on' : ''} onClick={() => setMode(m)}>
+                <button type="button" key={m} role="radio" aria-checked={mode === m} className={mode === m ? 'on' : ''} onClick={() => switchAll(m)}>
                   {m === 'special' ? <><Crown size={13} /> Special</> : m === 'retail' ? 'Retail' : 'Wholesale'}
                 </button>
               ))}
@@ -383,10 +406,12 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
         </div>
         <div className="pos-grid">
           {shown.map((p) => {
-            const u = unit(p), n = cart[p.variant_id] || 0, st = stockOf.get(p.variant_id) ?? 0, m = mult(p);
+            const k = keyOf(p.variant_id, mode), u = unit(p), n = cart[k] || 0, st = stockOf.get(p.variant_id) ?? 0, m = mult(p);
+            const other: Mode = mode === 'retail' ? 'wholesale' : 'retail';
+            const ou = unit(p, other), ok = keyOf(p.variant_id, other), on = cart[ok] || 0;
             return (
               <div key={p.variant_id} className={`pos-card ${n ? 'in' : ''} ${st <= 0 ? 'out' : ''}`}>
-                <button type="button" className="pos-card-img" onClick={() => u !== null && setQty(p.variant_id, n + 1)} disabled={u === null} aria-label={`Add ${p.name} ${p.label}`}>
+                <button type="button" className="pos-card-img" onClick={() => u !== null && setQty(k, n + 1)} disabled={u === null} aria-label={`Add ${p.name} ${p.label}`}>
                   {p.image_url ? <img src={productImage(p.image_url)} alt="" loading="lazy" decoding="async" /> : <Package size={36} />}
                   {n > 0 && <span className="pos-card-count">{n}</span>}
                 </button>
@@ -404,10 +429,15 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
                   </div>
                   <span className={`pos-card-stock ${st <= 0 ? 'none' : st <= 10 ? 'low' : 'ok'}`}>{st <= 0 ? 'Out of stock' : `In stock ${st}`}{m > 1 && st > 0 ? ` · ${Math.floor(st / m)} sellable` : ''}</span>
                   <div className="pos-stepper sm">
-                    <button type="button" onClick={() => setQty(p.variant_id, n - 1)} disabled={!n} aria-label="Less"><Minus size={13} /></button>
-                    <input inputMode="numeric" value={n || ''} placeholder="0" disabled={u === null} onChange={(e) => setQty(p.variant_id, Number(e.target.value.replace(/\D/g, '')) || 0)} aria-label="Quantity" />
-                    <button type="button" onClick={() => setQty(p.variant_id, n + 1)} disabled={u === null} aria-label="More"><Plus size={13} /></button>
+                    <button type="button" onClick={() => setQty(k, n - 1)} disabled={!n} aria-label="Less"><Minus size={13} /></button>
+                    <input inputMode="numeric" value={n || ''} placeholder="0" disabled={u === null} onChange={(e) => setQty(k, Number(e.target.value.replace(/\D/g, '')) || 0)} aria-label="Quantity" />
+                    <button type="button" onClick={() => setQty(k, n + 1)} disabled={u === null} aria-label="More"><Plus size={13} /></button>
                   </div>
+                  {ou !== null && (
+                    <button type="button" className={`pos-add-other pt-chip-${other}`} onClick={() => setQty(ok, on + 1)} aria-label={`Add at ${other} price`}>
+                      <Plus size={13} /> {other === 'retail' ? 'Retail' : 'Wholesale'} {money(ou)}{on ? ` · ${on}` : ''}
+                    </button>
+                  )}
                 </div>
               </div>
             );
