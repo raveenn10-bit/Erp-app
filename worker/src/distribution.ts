@@ -108,8 +108,9 @@ async function validateRouteSource(
   if(route.stock_warehouse_id!==warehouseId) throw new Error("Use the assigned vehicle stock location");
 }
 
-export type CreditPolicy = { allowFullCredit: boolean; minUpfrontType: "none" | "fixed" | "percent"; minUpfrontValue: number };
-export const DEFAULT_CREDIT_POLICY: CreditPolicy = { allowFullCredit: true, minUpfrontType: "none", minUpfrontValue: 0 };
+export type CreditPolicy = { allowFullCredit: boolean; minUpfrontType: "none" | "fixed" | "percent"; minUpfrontValue: number; defaultCreditDays: number };
+// defaultCreditDays: used when a shop has no credit days of its own (0), so credit bills still work.
+export const DEFAULT_CREDIT_POLICY: CreditPolicy = { allowFullCredit: true, minUpfrontType: "none", minUpfrontValue: 0, defaultCreditDays: 30 };
 export async function creditPolicy(db: D1Database): Promise<CreditPolicy> {
   const r = await db.prepare("SELECT value FROM system_settings WHERE key='credit_policy'").first<{ value: string }>();
   try {
@@ -268,17 +269,23 @@ async function postInvoice(
   const outstanding = totals.totalCents - input.amountPaidCents;
   let due: string | null = null;
   if (outstanding > 0) {
-    if (customer.credit_days === 0)
-      throw new Error("Customer has no credit terms");
-    // Admin credit policy: full credit allowed? minimum upfront payment?
+    // Admin credit policy: full credit allowed? minimum upfront payment? default credit days?
     const policy = await creditPolicy(db);
+    const creditDays = customer.credit_days || policy.defaultCreditDays;
+    if (!creditDays) throw new Error("Customer has no credit terms");
     const fullCreditOk = customer.allow_full_credit ?? (policy.allowFullCredit ? 1 : 0);
     if (input.amountPaidCents === 0 && !fullCreditOk)
       throw new Error("Full credit is not allowed for this shop. Take a payment now.");
     const min = policy.minUpfrontType === "percent" ? Math.ceil((totals.totalCents * policy.minUpfrontValue) / 100) : policy.minUpfrontType === "fixed" ? Math.min(policy.minUpfrontValue, totals.totalCents) : 0;
     if (input.amountPaidCents < min && !(input.amountPaidCents === 0 && customer.allow_full_credit === 1))
       throw new Error(`Minimum payment now is Rs ${(min / 100).toFixed(2)} (credit policy).`);
-    const maximum = dueDate(input.invoiceDate, customer.credit_days);
+    // Clear message before the database credit-limit guard rejects it.
+    const owed = (await db.prepare("SELECT COALESCE(SUM(total_cents-paid_cents),0) AS o FROM invoices WHERE customer_id=? AND status='posted'").bind(customer.id).first<number>("o")) || 0;
+    if (owed + outstanding > customer.credit_limit_cents)
+      throw new Error(customer.credit_limit_cents <= 0
+        ? "This shop has no credit limit yet. Admin: set a credit limit for the shop (POS → Set credit, or Edit Shop)."
+        : `Credit limit exceeded: limit Rs ${(customer.credit_limit_cents / 100).toFixed(2)}, already owed Rs ${(owed / 100).toFixed(2)}, this bill adds Rs ${(outstanding / 100).toFixed(2)}.`);
+    const maximum = dueDate(input.invoiceDate, creditDays);
     due = input.dueAt || maximum;
     if (due < input.invoiceDate || due > maximum)
       throw new Error(

@@ -40,6 +40,32 @@ function writeHeld(h: Held[]) {
 
 const CAT_COLORS = ['#1f7a4d', '#2563eb', '#d97706', '#7c3aed', '#0891b2', '#db2777', '#b8860b', '#16a34a', '#dc2626', '#4f46e5'];
 
+/** Admin: set a shop's credit limit / days right from the bill. */
+function QuickCredit({ customer, defaultDays }: { customer: PosCustomer; defaultDays: number }) {
+  const client = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [limit, setLimit] = useState(String((customer.credit_limit_cents || 0) / 100 || ''));
+  const [days, setDays] = useState(String(customer.credit_days || defaultDays || 30));
+  const [busy, setBusy] = useState(false);
+  if (!open) return <button type="button" className="pos-quick-credit" onClick={() => setOpen(true)}><CreditCard size={13} /> Set credit</button>;
+  async function save() {
+    setBusy(true);
+    try {
+      await api(`/customers/${customer.id}`, { method: 'PATCH', body: JSON.stringify({ creditLimitCents: Math.round((Number(limit) || 0) * 100), creditDays: Math.min(45, Math.max(0, Math.round(Number(days) || 0))) }) });
+      await client.invalidateQueries({ queryKey: ['customers'] });
+      toast('Credit saved'); setOpen(false);
+    } catch (e) { toast((e as Error).message); } finally { setBusy(false); }
+  }
+  return (
+    <div className="pos-quick-credit-form">
+      <label>Credit limit (Rs)<input inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value.replace(/[^\d.]/g, ''))} /></label>
+      <label>Days (0–45)<input inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value.replace(/\D/g, ''))} /></label>
+      <button type="button" className="primary" disabled={busy} onClick={save}>Save</button>
+      <button type="button" className="secondary" onClick={() => setOpen(false)}>Cancel</button>
+    </div>
+  );
+}
+
 export function Pos({ products, customers, stocks, onPosted, userId, admin = false }: { products: PosProduct[]; customers: PosCustomer[]; stocks: Stock[]; onPosted: (id: string) => void; userId: string; admin?: boolean }) {
   const discountRule = useQuery({ queryKey: ['discount-policy'], queryFn: () => api<{ repDiscountAllowed: boolean; repMaxPercent: number }>('/discount-policy') });
   const client = useQueryClient();
@@ -86,7 +112,7 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
       else if (t === 'fixed') { setDiscType('fixed'); setDiscValue(String((customer.special_discount_value || 0) / 100)); }
       else setDiscValue('');
     } else if (mode === 'special') switchAll('wholesale');
-    if (!customer.credit_days) setPayMode('cash');
+    if (!(customer.credit_days || defaultDays)) setPayMode('cash');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [customerId]);
 
@@ -152,16 +178,19 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
   }, [lines, perVariant, byId, free, stockOf, discType, discValue, mode, specialPrice]);
 
   const fullCreditOk = customer ? (customer.allow_full_credit ?? (policy.data?.allowFullCredit !== false ? 1 : 0)) === 1 : false;
+  const defaultDays = (policy.data as { defaultCreditDays?: number } | undefined)?.defaultCreditDays ?? 30;
+  const creditDays = customer ? customer.credit_days || defaultDays : 0;
   const minUpfront = !policy.data || policy.data.minUpfrontType === 'none' ? 0 : policy.data.minUpfrontType === 'percent' ? Math.ceil((calc.total * policy.data.minUpfrontValue) / 100) : Math.min(policy.data.minUpfrontValue, calc.total);
   const paid = payMode === 'cash' ? calc.total : payMode === 'credit' ? 0 : Math.min(calc.total, cents(cashGiven));
   const balance = calc.total - paid;
-  const creditBlocked = !!customer && balance > 0 && !customer.credit_days;
+  const creditBlocked = !!customer && balance > 0 && !creditDays;
   const problems = [
     !customer && 'Select a shop',
     !calc.rows.length && 'Add products',
     calc.rows.some((r) => r.unit === null) && 'A product has no price set for this price type',
     calc.rows.some((r) => r.short) && 'Not enough stock for a product',
     creditBlocked && 'This shop has no credit — take full payment',
+    customer && balance > 0 && !(customer.credit_limit_cents && customer.credit_limit_cents > 0) && 'This shop has no credit limit — ' + (admin ? 'tap “Set credit” above' : 'ask the admin to set one'),
     payMode === 'credit' && customer && !fullCreditOk && 'Full credit is not allowed for this shop',
     payMode === 'partial' && paid < minUpfront && customer?.allow_full_credit !== 1 && `Minimum payment now is ${money(minUpfront)}`,
   ].filter(Boolean) as string[];
@@ -271,7 +300,8 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
           <div className="pos-cust-info">
             {special && <span className="pos-badge gold"><Crown size={12} /> Special Customer{pack ? ` · ${pack.name}` : ' · no package'}</span>}
             <span className="area-badge">📍 {customer.area_name || 'No route'}</span>
-            <span className="muted">{customer.credit_days ? `Credit ${customer.credit_days} days` : 'Cash only (no credit)'}</span>
+            <span className="muted">{customer.credit_days ? `Credit ${customer.credit_days} days` : creditDays ? `Credit ${creditDays} days (default)` : 'Cash only (no credit)'} · Limit {money(customer.credit_limit_cents || 0)}</span>
+            {admin && <QuickCredit key={customer.id} customer={customer} defaultDays={creditDays} />}
           </div>
         )}
       </section>
@@ -346,8 +376,8 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
       <section className="pos-sec pos-sec-pay">
         <div className="pos-paymodes" role="radiogroup" aria-label="Payment">
           <button type="button" role="radio" aria-checked={payMode === 'cash'} className={`pm-cash ${payMode === 'cash' ? 'on' : ''}`} onClick={() => setPayMode('cash')}><Banknote size={15} />Full cash</button>
-          <button type="button" role="radio" aria-checked={payMode === 'partial'} className={`pm-partial ${payMode === 'partial' ? 'on' : ''}`} disabled={!customer?.credit_days} onClick={() => setPayMode('partial')}><CreditCard size={15} />Cash + credit</button>
-          <button type="button" role="radio" aria-checked={payMode === 'credit'} className={`pm-credit ${payMode === 'credit' ? 'on' : ''}`} disabled={!customer?.credit_days || !fullCreditOk} onClick={() => setPayMode('credit')}><CreditCard size={15} />Full credit</button>
+          <button type="button" role="radio" aria-checked={payMode === 'partial'} className={`pm-partial ${payMode === 'partial' ? 'on' : ''}`} disabled={!customer || !creditDays} onClick={() => setPayMode('partial')}><CreditCard size={15} />Cash + credit</button>
+          <button type="button" role="radio" aria-checked={payMode === 'credit'} className={`pm-credit ${payMode === 'credit' ? 'on' : ''}`} disabled={!customer || !creditDays || !fullCreditOk} onClick={() => setPayMode('credit')}><CreditCard size={15} />Full credit</button>
         </div>
         {payMode !== 'credit' && (
           <div className="pos-row">

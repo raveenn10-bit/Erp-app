@@ -115,7 +115,8 @@ export function InvoiceA4({ m }: { m: InvoiceModel }) {
               <section className="ninv-parties">
                 <div>
                   <span>Bill to</span>
-                  <b>{m.customer.name}</b>
+                  <b style={{ fontSize: '1.5em', lineHeight: 1.25, display: 'block', background: '#eafde3', borderLeft: '4px solid #0C5051', padding: '4px 8px', borderRadius: 6 }}>{m.customer.name}</b>
+                  {m.ownerName && m.ownerName !== m.customer.name && <b style={{ fontSize: '1.15em', display: 'block', marginTop: 2 }}>{m.ownerName}</b>}
                   {m.special && <p className="ninv-special">★ Special Customer{m.packageName ? ` · ${m.packageName}` : ''}</p>}
                   {m.customer.address && <p>{m.customer.address}</p>}
                   {m.showCustomerWhatsapp && m.customer.whatsapp && <p>WhatsApp {m.customer.whatsapp}</p>}
@@ -160,7 +161,12 @@ export function InvoiceReceipt({ m, spec }: { m: InvoiceModel; spec: { dots: num
       <div className="rcpt-c rcpt-b">SALES RECEIPT</div>
       <div className="rcpt-row"><span>Invoice</span><span>{m.number}</span></div>
       <div className="rcpt-row"><span>Date</span><span>{formatDate(m.date)}</span></div>
-      <div className="rcpt-row"><span>Customer</span><span className="rcpt-rt">{m.customer.name}</span></div>
+      {/* Shop + owner name printed large and boxed so it is easy to read on the slip. */}
+      <div style={{ border: '2px solid #000', borderRadius: 6, padding: '4px 6px', margin: '5px 0', textAlign: 'center' }}>
+        <div style={{ fontSize: fs * 0.85, letterSpacing: '.08em' }}>CUSTOMER / SHOP</div>
+        <div style={{ fontSize: fs * 1.6, fontWeight: 900, lineHeight: 1.2, wordBreak: 'break-word' }}>{m.customer.name}</div>
+        {m.ownerName && m.ownerName !== m.customer.name && <div style={{ fontSize: fs * 1.25, fontWeight: 800, lineHeight: 1.25 }}>{m.ownerName}</div>}
+      </div>
       {m.special && <div className="rcpt-row"><span>Customer type</span><span className="rcpt-b">SPECIAL</span></div>}
       <div className="rcpt-row"><span>Payment</span><span>{m.payType}{m.paymentMethod && m.payType !== 'Credit' ? ` (${m.paymentMethod})` : ''}</span></div>
       <div className="rcpt-hr" />

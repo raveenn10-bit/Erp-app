@@ -119,7 +119,7 @@ function PackageEditor({ pack, products, onClose }: { pack: Pack | null; product
 
 function CreditPolicyCard() {
   const client = useQueryClient();
-  const q = useQuery({ queryKey: ['credit-policy'], queryFn: () => api<{ allowFullCredit: boolean; minUpfrontType: 'none' | 'fixed' | 'percent'; minUpfrontValue: number }>('/credit-policy') });
+  const q = useQuery({ queryKey: ['credit-policy'], queryFn: () => api<{ allowFullCredit: boolean; minUpfrontType: 'none' | 'fixed' | 'percent'; minUpfrontValue: number; defaultCreditDays?: number }>('/credit-policy') });
   const [busy, setBusy] = useState(false);
   if (!q.data) return null;
   async function save(e: React.FormEvent<HTMLFormElement>) {
@@ -127,7 +127,7 @@ function CreditPolicyCard() {
     const f = new FormData(e.currentTarget), type = String(f.get('type')) as 'none' | 'fixed' | 'percent';
     setBusy(true);
     try {
-      await api('/credit-policy', { method: 'PUT', body: JSON.stringify({ allowFullCredit: f.get('full') === 'on', minUpfrontType: type, minUpfrontValue: type === 'fixed' ? cents(String(f.get('value'))) : Math.round(Number(f.get('value')) || 0) }) });
+      await api('/credit-policy', { method: 'PUT', body: JSON.stringify({ allowFullCredit: f.get('full') === 'on', minUpfrontType: type, minUpfrontValue: type === 'fixed' ? cents(String(f.get('value'))) : Math.round(Number(f.get('value')) || 0), defaultCreditDays: Math.min(45, Math.max(0, Math.round(Number(f.get('days')) || 0))) }) });
       toast('Credit policy saved');
       await client.invalidateQueries({ queryKey: ['credit-policy'] });
     } catch (err) { toast((err as Error).message); } finally { setBusy(false); }
@@ -138,6 +138,7 @@ function CreditPolicyCard() {
       <div className="form-grid">
         <label className="check-field"><input type="checkbox" name="full" defaultChecked={q.data.allowFullCredit} /> Allow full credit (no cash at billing)</label>
         <label>Minimum payment at billing<select name="type" defaultValue={q.data.minUpfrontType}><option value="none">None</option><option value="percent">% of bill</option><option value="fixed">Fixed Rs</option></select></label>
+        <label>Default credit days (shops with no own credit days)<input name="days" type="number" min="0" max="45" defaultValue={q.data.defaultCreditDays ?? 30} /></label>
         <label>Minimum value (% or Rs)<input name="value" type="number" min="0" step="0.01" defaultValue={q.data.minUpfrontType === 'fixed' ? rs(q.data.minUpfrontValue) : q.data.minUpfrontValue} /></label>
       </div>
       <p className="muted" style={{ fontSize: 12 }}>Each shop's own credit days/limit still apply. A Special Customer can override full credit.</p>

@@ -1575,3 +1575,6 @@ span.hl-special:not(.hl-chip) { background: none; color: #b8860b; }
 .pos-line-alt { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .pos-line-alt button { border: 1px dashed currentColor; border-radius: 999px; padding: 5px 10px; min-height: 32px; font: inherit; font-size: 12px; font-weight: 800; cursor: pointer; display: inline-flex; gap: 3px; align-items: center; }
 .pos-line-alt button.swap { color: #5b6b67; background: #fff; border-style: solid; border-color: #d6dfdb; }
+.pos-quick-credit { border: 1px dashed #c0392b; color: #c0392b; background: #fff; border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 12px; font-weight: 800; cursor: pointer; display: inline-flex; gap: 4px; align-items: center; }
+.pos-quick-credit-form { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; margin-top: 6px; padding: 8px; border-radius: 10px; background: #fdecea; }
+.pos-quick-credit-form label { display: grid; gap: 2px; font-size: 11px; font-weight: 700; color: #7f1d1d; } .pos-quick-credit-form input { min-width: 0; }

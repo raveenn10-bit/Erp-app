@@ -474,7 +474,8 @@ export async function buildThermalPdf(model: InvoiceModel, s: ThermalSettings) {
     wrapPut(model.cancelled ? "CANCELLED RECEIPT" : "SALES RECEIPT", { bold: true, align: "center" });
     wrapPut(`Invoice: ${model.number}`);
     wrapPut(`Date: ${model.dateLabel}${model.timeLabel ? " " + model.timeLabel : ""}`);
-    wrapPut(`Customer: ${model.customer.shopName}`);
+    wrapPut("CUSTOMER / SHOP", { align: "center" });
+    wrapPut(model.customer.shopName, { bold: true, size: fs * 1.5, align: "center" });
     rule();
     for (const line of model.lines) {
       wrapPut(`${line.description} ${line.pack}`, { bold: true });

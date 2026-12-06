@@ -158,7 +158,7 @@ routes.put("/credit-policy", async (c) => {
   const p = current(c);
   if (!p.admin) return c.json({ error: "Admin only" }, 403);
   const parsed = z
-    .object({ allowFullCredit: z.boolean(), minUpfrontType: z.enum(["none", "fixed", "percent"]), minUpfrontValue: z.number().int().nonnegative().max(100_000_000) })
+    .object({ allowFullCredit: z.boolean(), minUpfrontType: z.enum(["none", "fixed", "percent"]), minUpfrontValue: z.number().int().nonnegative().max(100_000_000), defaultCreditDays: z.number().int().min(0).max(45).optional() })
     .safeParse(await c.req.json().catch(() => null));
   if (!parsed.success || (parsed.data.minUpfrontType === "percent" && parsed.data.minUpfrontValue > 100)) return c.json({ error: "Check the credit policy" }, 400);
   const v = { ...DEFAULT_CREDIT_POLICY, ...parsed.data };
