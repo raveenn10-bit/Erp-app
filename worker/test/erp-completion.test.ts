@@ -19,13 +19,13 @@ function setupTestDb() {
   }
 
   const now = '2026-11-22T10:00:00Z';
-  db.prepare('INSERT INTO users VALUES(?,?,?,?,?,?,?)').run('admin', 'Admin User', 'admin@example.lk', 'hash', 'admin', 1, now);
+  db.prepare('INSERT INTO users(id, name, email, password_hash, role_id, active, created_at) VALUES(?,?,?,?,?,?,?)').run('admin', 'Admin User', 'admin@example.lk', 'hash', 'admin', 1, now);
   db.prepare('INSERT INTO categories VALUES(?,?)').run('tea', 'Ceylon Tea');
-  db.prepare('INSERT INTO products VALUES(?,?,?,?,?,?,?)').run('p1', 'tea', 'Nugathalawa BOPF', 'TEA-BOPF', null, 1, now);
+  db.prepare('INSERT INTO products(id,category_id,name,sku,barcode,active,created_at) VALUES(?,?,?,?,?,?,?)').run('p1', 'tea', 'Nugathalawa BOPF', 'TEA-BOPF', null, 1, now);
   db.prepare('INSERT INTO product_variants(id,product_id,label,unit,grams,retail_cents,wholesale_cents,cost_cents,low_stock,shop_price_cents) VALUES(?,?,?,?,?,?,?,?,?,?)')
     .run('v1', 'p1', '200g pack', 'pack', 200, 45000, 35500, 25000, 10, 40000);
   db.prepare('INSERT INTO stock_balances VALUES(?,?,?)').run('main', 'v1', 100);
-  db.prepare('INSERT INTO customers VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
+  db.prepare('INSERT INTO customers(id,shop_name,owner_name,phone,whatsapp,address,location,type,credit_limit_cents,credit_days,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
     .run('cust-1', 'Perera Stores', 'Sunil Perera', '0771234567', '0771234567', 'Main St, Colombo', 'Colombo', 'wholesale', 1000000, 45, 1, now);
 
   return { db, now };
