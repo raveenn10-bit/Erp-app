@@ -398,17 +398,18 @@ export function BillingPanel({
   }, [lines, products, invoiceDiscountType, invoiceDiscountValue]);
   // Free issue offers (Settings › Free issue offers): computed from the paid lines, editable per product.
   const freeRules = useMemo(() => effectiveRules(printSettings.data?.freeIssueRules, products as Array<Product & { grams?: number | null }>), [printSettings.data, products]);
-  const autoFree = useMemo(() => freeForLines(lines, freeRules), [lines, freeRules]);
+  // Wholesale lines never get free issue packets.
+  const autoFree = useMemo(() => freeForLines(lines.filter((l) => l.priceType !== "wholesale"), freeRules), [lines, freeRules]);
   const freeLines = useMemo(() => {
     if (!applyFree) return [] as Array<{ variantId: string; quantity: number; auto: number; priceType: Line["priceType"] }>;
     const ids = new Set([...autoFree.keys(), ...Object.keys(freeOverride)]);
     return [...ids]
-      .filter((id) => lines.some((l) => l.variantId === id))
+      .filter((id) => lines.some((l) => l.variantId === id && l.priceType !== "wholesale"))
       .map((id) => ({
         variantId: id,
         auto: autoFree.get(id) || 0,
         quantity: freeOverride[id] ?? autoFree.get(id) ?? 0,
-        priceType: lines.find((l) => l.variantId === id)!.priceType,
+        priceType: lines.find((l) => l.variantId === id && l.priceType !== "wholesale")!.priceType,
       }));
   }, [applyFree, autoFree, freeOverride, lines]);
   function payload(includePayment = true) {
@@ -424,7 +425,9 @@ export function BillingPanel({
         .map((x) => {
           const p = products.find((v) => v.variant_id === x.variantId);
           const unit = !p ? 0 : x.priceType === "retail" ? p.retail_cents : x.priceType === "shop" ? p.shop_price_cents : p.wholesale_cents;
-          const free = freeLines.find((f) => f.variantId === x.variantId)?.quantity || 0;
+          // Free packets go on the first non-wholesale line of the product only.
+          const freeLine = lines.find((l) => l.variantId === x.variantId && l.priceType !== "wholesale") === x;
+          const free = freeLine ? freeLines.find((f) => f.variantId === x.variantId)?.quantity || 0 : 0;
           const gross = unit * x.quantity;
           const own = x.discountValue > 0
             ? x.discountType === "percent" ? percent(gross, x.discountValue) : Math.min(gross, cents(x.discountValue))

@@ -148,6 +148,8 @@ export function InvoiceA4({ m }: { m: InvoiceModel }) {
 }
 
 /** Black-and-white receipt rendered at the printer's dot width (58mm=384, 80mm=576). */
+const priceTag = (t: string) => ({ wholesale: 'W/S', retail: 'RETAIL', shop: 'SHOP', special: 'SPECIAL' } as Record<string, string>)[t] || t.toUpperCase();
+
 export function InvoiceReceipt({ m, spec }: { m: InvoiceModel; spec: { dots: number; fontPx: number; marginDots: number; showLogo: boolean } }) {
   const { dots } = spec;
   const fs = spec.fontPx;
@@ -169,25 +171,35 @@ export function InvoiceReceipt({ m, spec }: { m: InvoiceModel; spec: { dots: num
       </div>
       {m.special && <div className="rcpt-row"><span>Customer type</span><span className="rcpt-b">SPECIAL</span></div>}
       <div className="rcpt-row"><span>Payment</span><span>{m.payType}{m.paymentMethod && m.payType !== 'Credit' ? ` (${m.paymentMethod})` : ''}</span></div>
+      {/* Items: numbered, one block each, columns aligned, thin rule between items. */}
       <div className="rcpt-hr" />
-      {m.lines.map(l => (
-        <div key={l.no} className="rcpt-item">
-          <div className="rcpt-b">{l.product} {l.pack && `· ${l.pack}`}</div>
-          <div className="rcpt-row"><span>{l.qty - (l.freeQty || 0)} × {lkr(l.unit, false)}{l.discount ? `  (-${lkr(l.discount, false)})` : ''}</span><span className="rcpt-b">{lkr(l.total, false)}</span></div>
-          {l.freeQty ? <div className="rcpt-row"><span>+ {l.freeQty} FREE ISSUE</span><span className="rcpt-b">FREE</span></div> : null}
+      <div className="rcpt-cols rcpt-head"><span>QTY</span><span>RATE</span><span>AMOUNT</span></div>
+      <div className="rcpt-hr2" />
+      {m.lines.map((l, i) => (
+        <div key={l.no} className={`rcpt-item${i ? ' rcpt-sep' : ''}`}>
+          <div className="rcpt-name"><span>{l.no}. {l.product}{l.pack ? ` · ${l.pack}` : ''}</span>{l.priceType && <em>{priceTag(l.priceType)}</em>}</div>
+          <div className="rcpt-cols"><span>{l.qty - (l.freeQty || 0)}</span><span>{lkr(l.unit, false)}</span><span className="rcpt-b">{lkr(l.total, false)}</span></div>
+          {l.discount ? <div className="rcpt-row rcpt-sm"><span>Discount</span><span>-{lkr(l.discount, false)}</span></div> : null}
+          {l.freeQty ? <div className="rcpt-row rcpt-free"><span>+ {l.freeQty} FREE ISSUE</span><span>FREE</span></div> : null}
         </div>
       ))}
       <div className="rcpt-hr" />
-      <div className="rcpt-b">FREE ISSUE</div>
-      {m.freeIssue.map(r => <div key={r.size} className="rcpt-row"><span>{r.size}</span><span className="rcpt-b">{r.qty ? `${r.qty} pcs` : '-'}</span></div>)}
-      <div className="rcpt-hr" />
-      <div className="rcpt-row"><span>Subtotal</span><span>{lkr(m.subtotal, false)}</span></div>
-      {m.freeCount > 0 && <div className="rcpt-row"><span>Free issue</span><span>{m.freeCount} pcs FREE</span></div>}
-      {m.itemDiscount + m.invoiceDiscount > 0 && <div className="rcpt-row"><span>Discounts</span><span>{lkr(-(m.itemDiscount + m.invoiceDiscount), false)}</span></div>}
-      <div className="rcpt-row rcpt-b rcpt-big" style={{ fontSize: fs * 1.25 }}><span>TOTAL</span><span>{lkr(m.total)}</span></div>
-      <div className="rcpt-row"><span>Paid</span><span>{lkr(m.paid, false)}</span></div>
-      <div className="rcpt-row rcpt-b"><span>Balance</span><span>{lkr(m.outstanding, false)}</span></div>
-      {m.dueDate && <div className="rcpt-row"><span>Due</span><span>{formatDate(m.dueDate)}</span></div>}
+      <div className="rcpt-row rcpt-sm"><span>Items: {m.lines.length}</span><span>Total qty: {m.lines.reduce((a, l) => a + l.qty - (l.freeQty || 0), 0)}</span></div>
+      {m.freeCount > 0 && (
+        <>
+          <div className="rcpt-hr" />
+          <div className="rcpt-b">FREE ISSUE · <span lang="si">නොමිලේ</span></div>
+          {m.freeIssue.filter(r => r.qty > 0).map(r => <div key={r.size} className="rcpt-row"><span>{r.size}</span><span className="rcpt-b">{r.qty} pcs</span></div>)}
+        </>
+      )}
+      <div className="rcpt-tot">
+        <div className="rcpt-row"><span>Subtotal</span><span>{lkr(m.subtotal, false)}</span></div>
+        {m.itemDiscount + m.invoiceDiscount > 0 && <div className="rcpt-row"><span>Discounts</span><span>-{lkr(m.itemDiscount + m.invoiceDiscount, false)}</span></div>}
+        <div className="rcpt-row rcpt-b rcpt-grand" style={{ fontSize: fs * 1.3 }}><span>TOTAL</span><span>{lkr(m.total)}</span></div>
+        <div className="rcpt-row"><span>Paid</span><span>{lkr(m.paid, false)}</span></div>
+        <div className="rcpt-row rcpt-b" style={{ fontSize: fs * 1.1 }}><span>Balance</span><span>{lkr(m.outstanding, false)}</span></div>
+        {m.dueDate && <div className="rcpt-row"><span>Due</span><span>{formatDate(m.dueDate)}</span></div>}
+      </div>
       <div className="rcpt-hr" />
       <div className="rcpt-sign"><div><i />Customer signature</div><div><i />S/R signature</div></div>
       {(m.ownerName || m.repName) && <div className="rcpt-sign rcpt-names"><div>{m.ownerName}</div><div>{m.repName}</div></div>}

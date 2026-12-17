@@ -25,6 +25,8 @@ export type InvoiceLine = {
   unit: number; shopPrice: number | null; discount: number; total: number;
   /** Free issue packets included in qty (their value is excluded from discount). */
   freeQty?: number;
+  /** wholesale / retail / shop / special — printed on the receipt. */
+  priceType?: string;
 };
 
 export type FreeIssueRow = { size: string; qty: number; items: string[] };
@@ -83,7 +85,7 @@ export function toInvoiceModel(d: InvoiceDetail, settings?: Record<string, strin
         return {
           no: n + 1, product: x.name, pack: x.label, qty: x.quantity, unit: x.unit_price_cents,
           shopPrice: showShopPrice && x.shop_price_cents ? x.shop_price_cents : null,
-          discount: x.item_discount_cents - fv, total: x.line_cents, freeQty: fq || undefined,
+          discount: x.item_discount_cents - fv, total: x.line_cents, freeQty: fq || undefined, priceType: x.price_type || undefined,
         };
       });
       return { lines, freeValue, freeCount, freeIssue: freeIssueRows(lines), subtotal: i.subtotal_cents - freeValue, itemDiscount: i.item_discount_cents - freeValue };

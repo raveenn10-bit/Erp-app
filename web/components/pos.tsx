@@ -152,7 +152,13 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
     for (const l of lines) m.set(l.variantId, (m.get(l.variantId) || 0) + l.quantity);
     return [...m].map(([variantId, quantity]) => ({ variantId, quantity }));
   }, [lines]);
-  const free = useMemo(() => (applyFree ? freeForLines(perVariant, rules) : new Map<string, number>()), [applyFree, perVariant, rules]);
+  // Free issue only for retail / special lines — wholesale items never get free packets.
+  const freeBase = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const l of lines) if (l.pt !== 'wholesale') m.set(l.variantId, (m.get(l.variantId) || 0) + l.quantity);
+    return [...m].map(([variantId, quantity]) => ({ variantId, quantity }));
+  }, [lines]);
+  const free = useMemo(() => (applyFree ? freeForLines(freeBase, rules) : new Map<string, number>()), [applyFree, freeBase, rules]);
 
   const calc = useMemo(() => {
     let subtotal = 0, freeCount = 0;
@@ -161,8 +167,8 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
       const p = byId.get(l.variantId)!;
       const u = p ? unit(p, l.pt) : null;
       // Free issue counted on the item's total qty; shown once, on its first line.
-      const f = freeGiven.has(l.variantId) ? 0 : free.get(l.variantId) || 0;
-      freeGiven.add(l.variantId);
+      const f = l.pt === 'wholesale' || freeGiven.has(l.variantId) ? 0 : free.get(l.variantId) || 0;
+      if (l.pt !== 'wholesale') freeGiven.add(l.variantId);
       freeCount += f;
       const gross = (u ?? 0) * l.quantity;
       subtotal += gross;
@@ -352,7 +358,7 @@ export function Pos({ products, customers, stocks, onPosted, userId, admin = fal
       </div>
 
       <section className="pos-sec pos-sec-free">
-        <label className="check-field"><input type="checkbox" checked={applyFree} onChange={(e) => setApplyFree(e.target.checked)} /> <Gift size={14} /> Free issue auto (50/100/200 g) · {calc.freeCount} free</label>
+        <label className="check-field"><input type="checkbox" checked={applyFree} onChange={(e) => setApplyFree(e.target.checked)} /> <Gift size={14} /> Free issue auto (50/100/200 g, retail only — wholesale නැත) · {calc.freeCount} free</label>
       </section>
       <section className="pos-sec pos-sec-discount">
         <label className="pos-label"><Tag size={14} /> Discount · වට්ටම{special && customer?.special_discount_type !== 'none' ? ' (special customer)' : ''}</label>

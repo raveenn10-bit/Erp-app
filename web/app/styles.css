@@ -1578,3 +1578,17 @@ span.hl-special:not(.hl-chip) { background: none; color: #b8860b; }
 .pos-quick-credit { border: 1px dashed #c0392b; color: #c0392b; background: #fff; border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 12px; font-weight: 800; cursor: pointer; display: inline-flex; gap: 4px; align-items: center; }
 .pos-quick-credit-form { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; margin-top: 6px; padding: 8px; border-radius: 10px; background: #fdecea; }
 .pos-quick-credit-form label { display: grid; gap: 2px; font-size: 11px; font-weight: 700; color: #7f1d1d; } .pos-quick-credit-form input { min-width: 0; }
+
+/* Clearer thermal receipt: aligned columns, item separators, boxed totals. */
+.rcpt-hr2 { border-top: 1px solid #000; margin: 3px 0 6px; }
+.rcpt-cols { display: grid; grid-template-columns: 0.7fr 1.3fr 1.5fr; gap: 6px; }
+.rcpt-cols span:nth-child(2), .rcpt-cols span:nth-child(3) { text-align: right; white-space: nowrap; }
+.rcpt-head { font-weight: 800; font-size: .85em; letter-spacing: .05em; }
+.rcpt-name { display: flex; justify-content: space-between; gap: 6px; font-weight: 800; line-height: 1.25; }
+.rcpt-name span { word-break: break-word; }
+.rcpt-name em { font-style: normal; font-size: .72em; border: 1.5px solid #000; border-radius: 4px; padding: 0 4px; align-self: flex-start; white-space: nowrap; }
+.rcpt-sep { border-top: 1px dotted #000; padding-top: 5px; }
+.rcpt-sm { font-size: .85em; }
+.rcpt-free { font-weight: 800; font-size: .9em; }
+.rcpt-tot { border: 2px solid #000; border-radius: 6px; padding: 5px 6px; margin-top: 8px; }
+.rcpt-grand { border-top: 2px solid #000; border-bottom: 2px solid #000; padding: 3px 0; margin: 4px 0; }

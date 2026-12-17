@@ -131,8 +131,8 @@ export function testReceiptModel(businessName = 'PRINTER TEST'): InvoiceModel {
     customer: { name: 'PRINTER TEST', address: '', whatsapp: '' },
     paymentMethod: 'Cash', paymentTerms: '', notes: '', terms: '',
     lines: [
-      { no: 1, product: 'Sample tea', pack: '100g', qty: 13, unit: 18000, shopPrice: null, discount: 0, total: 216000, freeQty: 1 },
-      { no: 2, product: 'සිංහල අකුරු පරීක්ෂාව', pack: '50g', qty: 1, unit: 9000, shopPrice: null, discount: 0, total: 9000 },
+      { no: 1, product: 'Sample tea', pack: '100g', qty: 13, unit: 18000, shopPrice: null, discount: 0, total: 216000, freeQty: 1, priceType: 'retail' },
+      { no: 2, product: 'සිංහල අකුරු පරීක්ෂාව', pack: '50g', qty: 1, unit: 9000, shopPrice: null, discount: 0, total: 9000, priceType: 'wholesale' },
     ],
     freeValue: 18000, freeCount: 1,
     freeIssue: [{ size: '50g', qty: 0, items: [] }, { size: '100g', qty: 1, items: ['Sample tea'] }, { size: '200g', qty: 0, items: [] }],
