@@ -12,7 +12,7 @@ import {
 import { api, formatWhatsApp, idempotency, money, normalizeWhatsApp } from "@/lib/api";
 import { isNative, printDocumentSheet, publicOrigin, savePdfDoc, toast } from "@/lib/native";
 import type { InvoiceDetail } from "@/lib/invoice/model";
-import { describeTiers, effectiveRules, freeForLines, freeNote, type FreeIssueRule } from "@/lib/free-issue";
+import { describeTiers, effectiveRules, freeForLines, freeNote, rulesForCustomer, type FreeIssueRule } from "@/lib/free-issue";
 
 export type Product = {
   variant_id: string;
@@ -29,6 +29,8 @@ export type Customer = {
   address?: string;
   phone?: string;
   credit_days: number;
+  is_special?: number;
+  special_free_issue_rules?: string | FreeIssueRule[] | null;
 };
 export type Stock = {
   warehouse_id: string;
@@ -397,7 +399,12 @@ export function BillingPanel({
     };
   }, [lines, products, invoiceDiscountType, invoiceDiscountValue]);
   // Free issue offers (Settings › Free issue offers): computed from the paid lines, editable per product.
-  const freeRules = useMemo(() => effectiveRules(printSettings.data?.freeIssueRules, products as Array<Product & { grams?: number | null }>), [printSettings.data, products]);
+  const selectedCustomer = customers.find((c) => c.id === customerId);
+  const globalFreeRules = useMemo(() => effectiveRules(printSettings.data?.freeIssueRules, products as Array<Product & { grams?: number | null }>), [printSettings.data, products]);
+  const freeRules = useMemo(
+    () => rulesForCustomer(globalFreeRules, selectedCustomer?.special_free_issue_rules, !!selectedCustomer?.is_special),
+    [globalFreeRules, selectedCustomer?.special_free_issue_rules, selectedCustomer?.is_special],
+  );
   // Wholesale lines never get free issue packets.
   const autoFree = useMemo(() => freeForLines(lines.filter((l) => l.priceType !== "wholesale"), freeRules), [lines, freeRules]);
   const freeLines = useMemo(() => {

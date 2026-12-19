@@ -1,15 +1,17 @@
 'use client';
 // Special Customers: shops with their own pricing package, discount and credit settings.
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Crown, Pencil, Plus, Save, ShieldCheck, Trash2, X } from 'lucide-react';
 import { api, money } from '@/lib/api';
 import { toast } from '@/lib/native';
+import { describeTiers, effectiveRules, parseCustomerRules, type FreeIssueRule } from '@/lib/free-issue';
 
 type Pack = { id: string; name: string; description: string; is_default: number; active: number; customers: number; prices: Array<{ variantId: string; priceCents: number }> };
 type SC = {
   id: string; shop_name: string; owner_name: string; phone: string; address: string; credit_days: number; credit_limit_cents: number;
   special_discount_type: 'none' | 'percent' | 'fixed'; special_discount_value: number; allow_full_credit: number | null;
+  special_free_issue_rules: string | FreeIssueRule[] | null;
   pricing_package_id: string | null; package_name: string | null; outstanding_cents: number; purchases_cents: number; last_purchase_at: string | null; next_due: string | null;
 };
 type Prod = { variant_id: string; name: string; label: string; wholesale_cents: number; retail_cents: number; wholesale_set?: number };
@@ -19,9 +21,22 @@ const rs = (c: number) => (c / 100).toString();
 const cents = (v: string) => Math.max(0, Math.round((Number(v) || 0) * 100));
 const d = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString('en-GB', { timeZone: 'Asia/Colombo', day: '2-digit', month: 'short', year: 'numeric' }) : '—');
 
-function SpecialEditor({ c, packs, onClose }: { c: SC; packs: Pack[]; onClose: () => void }) {
+function SpecialEditor({ c, packs, products, globalRules, onClose }: { c: SC; packs: Pack[]; products: Prod[]; globalRules: FreeIssueRule[]; onClose: () => void }) {
   const client = useQueryClient();
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const savedRules = useMemo(() => parseCustomerRules(c.special_free_issue_rules), [c.special_free_issue_rules]);
+  const [customFree, setCustomFree] = useState(savedRules !== null);
+  const [freeRules, setFreeRules] = useState<FreeIssueRule[]>(() => savedRules ?? globalRules);
+  const ruleFor = (variantId: string) => freeRules.find((r) => r.variantId === variantId)
+    ?? globalRules.find((r) => r.variantId === variantId)
+    ?? { variantId, active: false, tiers: [{ buy: 12, free: 1 }, { buy: 24, free: 3 }] };
+  function updateRule(variantId: string, change: (r: FreeIssueRule) => FreeIssueRule) {
+    setFreeRules((old) => {
+      const base = ruleFor(variantId);
+      const next = change({ ...base, tiers: base.tiers.map((t) => ({ ...t })) });
+      return [...old.filter((r) => r.variantId !== variantId), next];
+    });
+  }
   async function save(e: React.FormEvent<HTMLFormElement>, remove = false) {
     e.preventDefault();
     const f = new FormData(e.currentTarget), g = (k: string) => String(f.get(k) ?? '');
@@ -38,6 +53,9 @@ function SpecialEditor({ c, packs, onClose }: { c: SC; packs: Pack[]; onClose: (
           creditDays: Math.min(45, Math.max(0, Math.round(Number(g('creditDays')) || 0))),
           creditLimitCents: cents(g('creditLimit')),
           allowFullCredit: g('fullCredit') === 'default' ? null : g('fullCredit') === 'yes',
+          specialFreeIssueRules: customFree
+            ? freeRules.filter((r) => r.active && r.tiers.some((t) => t.buy > 0 && t.free > 0)).map((r) => ({ ...r, tiers: r.tiers.filter((t) => t.buy > 0 && t.free > 0) }))
+            : null,
         }),
       });
       toast(remove ? 'Removed from Special Customers' : 'Special customer saved');
@@ -57,6 +75,32 @@ function SpecialEditor({ c, packs, onClose }: { c: SC; packs: Pack[]; onClose: (
         <label>Credit limit (Rs)<input name="creditLimit" type="number" min="0" step="0.01" defaultValue={rs(c.credit_limit_cents)} /></label>
         <label>Full credit (no cash now)<select name="fullCredit" defaultValue={c.allow_full_credit == null ? 'default' : c.allow_full_credit ? 'yes' : 'no'}><option value="default">Use credit policy</option><option value="yes">Allowed</option><option value="no">Not allowed</option></select></label>
       </div>
+      <fieldset className="sc-free-rules">
+        <legend><span>🎁 Special Customer Free Issue</span><small>මෙම customerට විතරක් වැඩිපුර free items දෙන්න</small></legend>
+        <label className="check-field sc-free-switch">
+          <input type="checkbox" checked={customFree} onChange={(e) => { setCustomFree(e.target.checked); if (e.target.checked && !freeRules.length) setFreeRules(globalRules); }} />
+          Use custom Free Issue rules for this customer
+        </label>
+        {!customFree && <p className="muted">Global Free Issue settings will be used. Current: {globalRules.filter((r) => r.active).map((r) => describeTiers(r.tiers)).filter((v, i, a) => a.indexOf(v) === i).join(' · ') || 'No automatic offers'}</p>}
+        {customFree && (
+          <div className="table-wrap">
+            <table className="data-table sc-free-table">
+              <thead><tr><th>Product</th><th>Enable</th><th>Buy</th><th>Free</th><th>Buy</th><th>Free</th></tr></thead>
+              <tbody>{products.map((p) => {
+                const r = ruleFor(p.variant_id), tiers = [r.tiers[0] || { buy: 12, free: 1 }, r.tiers[1] || { buy: 24, free: 3 }];
+                return <tr key={p.variant_id}>
+                  <td><b>{p.name}</b><small>{p.label}</small></td>
+                  <td><input type="checkbox" checked={r.active} aria-label={`Enable free issue ${p.name} ${p.label}`} onChange={(e) => updateRule(p.variant_id, (x) => ({ ...x, active: e.target.checked }))} /></td>
+                  {tiers.map((t, i) => <Fragment key={i}>
+                    <td><input type="number" min="1" value={t.buy} disabled={!r.active} aria-label={`Tier ${i + 1} buy quantity ${p.name}`} onChange={(e) => updateRule(p.variant_id, (x) => { const ts = [...tiers]; ts[i] = { ...ts[i], buy: Math.max(1, Math.floor(Number(e.target.value) || 1)) }; return { ...x, tiers: ts }; })} /></td>
+                    <td><input type="number" min="1" value={t.free} disabled={!r.active} aria-label={`Tier ${i + 1} free quantity ${p.name}`} onChange={(e) => updateRule(p.variant_id, (x) => { const ts = [...tiers]; ts[i] = { ...ts[i], free: Math.max(1, Math.floor(Number(e.target.value) || 1)) }; return { ...x, tiers: ts }; })} /></td>
+                  </Fragment>)}
+                </tr>;
+              })}</tbody>
+            </table>
+          </div>
+        )}
+      </fieldset>
       <div className="form-actions">
         <button type="button" className="secondary" disabled={busy} onClick={(e) => save({ preventDefault() {}, currentTarget: (e.currentTarget as HTMLButtonElement).form! } as unknown as React.FormEvent<HTMLFormElement>, true)}>Remove special</button>
         <button className="primary" disabled={busy}><Save size={15} /> {busy ? 'Saving…' : 'Save'}</button>
@@ -179,6 +223,8 @@ export function SpecialCustomers({ admin, customers, products, onOpenAccount }: 
   const client = useQueryClient();
   const list = useQuery({ queryKey: ['special-customers'], queryFn: () => api<SC[]>('/special-customers') });
   const packs = useQuery({ queryKey: ['pricing-packages'], queryFn: () => api<Pack[]>('/pricing-packages') });
+  const printSettings = useQuery({ queryKey: ['print-settings'], queryFn: () => api<{ freeIssueRules?: FreeIssueRule[] | null }>('/billing/print-settings') });
+  const globalFreeRules = useMemo(() => effectiveRules(printSettings.data?.freeIssueRules, products), [printSettings.data, products]);
   const [view, setView] = useState<'customers' | 'packages' | 'policy'>('customers');
   const [editing, setEditing] = useState<SC | null>(null);
   const [editPack, setEditPack] = useState<Pack | null | 'new'>(null);
@@ -213,7 +259,7 @@ export function SpecialCustomers({ admin, customers, products, onOpenAccount }: 
             <button type="button" className="primary" disabled={!convert} onClick={makeSpecial}><Plus size={15} /> Add</button>
             <p className="muted" style={{ fontSize: 12, flexBasis: '100%', margin: 0 }}>New shops: add them in Customers, then make them special here. {admin ? '' : 'They get the default package until the admin assigns one.'}</p>
           </div>
-          {editing && admin && <SpecialEditor c={editing} packs={packs.data || []} onClose={() => setEditing(null)} />}
+          {editing && admin && <SpecialEditor c={editing} packs={packs.data || []} products={products} globalRules={globalFreeRules} onClose={() => setEditing(null)} />}
           <div className="sc-cards">
             {(list.data || []).map((c) => (
               <div key={c.id} className="panel sc-card">
@@ -223,6 +269,7 @@ export function SpecialCustomers({ admin, customers, products, onOpenAccount }: 
                   <span className="pos-badge gold">{c.package_name || 'Normal prices'}</span>
                   {c.special_discount_type !== 'none' && <span className="sc-tag orange">{c.special_discount_type === 'percent' ? `${c.special_discount_value / 100}% off` : `${money(c.special_discount_value)} off`}</span>}
                   <span className="sc-tag">{c.credit_days ? `Credit ${c.credit_days} days` : 'Cash only'}</span>
+                  {parseCustomerRules(c.special_free_issue_rules) !== null && <span className="sc-tag green">Custom free issue</span>}
                 </div>
                 <div className="sc-nums">
                   <span>Purchases<b>{money(c.purchases_cents)}</b></span>

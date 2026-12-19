@@ -45,7 +45,7 @@ export async function checkForUpdate(force = false): Promise<UpdateInfo | null> 
   const manifestAsset = (rel.assets || []).find((a: { name: string }) => a.name === 'bundle.json');
   if (manifestAsset) {
     const m = await getManifest(manifestAsset.browser_download_url);
-    if (m && m.nativeVersion <= NATIVE_VERSION) {
+    if (m && m.nativeVersion === NATIVE_VERSION) {
       await pref('update-available', '');
       void stageBundle(m);
       return null;

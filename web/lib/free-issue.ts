@@ -4,6 +4,32 @@
 export type FreeTier = { buy: number; free: number };
 export type FreeIssueRule = { variantId: string; active: boolean; tiers: FreeTier[] };
 
+/** Safely read a Special Customer's JSON rule override returned by D1. */
+export function parseCustomerRules(value: unknown): FreeIssueRule[] | null {
+  if (value == null || value === '') return null;
+  try {
+    const raw = typeof value === 'string' ? JSON.parse(value) : value;
+    if (!Array.isArray(raw)) return null;
+    return raw
+      .filter(r => r && typeof r.variantId === 'string' && Array.isArray(r.tiers))
+      .map(r => ({
+        variantId: r.variantId,
+        active: r.active !== false,
+        tiers: r.tiers
+          .map((t: FreeTier) => ({ buy: Math.max(1, Math.floor(Number(t.buy) || 0)), free: Math.max(0, Math.floor(Number(t.free) || 0)) }))
+          .filter((t: FreeTier) => t.buy > 0 && t.free > 0),
+      }));
+  } catch {
+    return null;
+  }
+}
+
+/** Only Special Customers may replace the global offer; NULL inherits it. */
+export function rulesForCustomer(globalRules: FreeIssueRule[], saved: unknown, isSpecial: boolean): FreeIssueRule[] {
+  if (!isSpecial) return globalRules;
+  return parseCustomerRules(saved) ?? globalRules;
+}
+
 /** Default offer: 12 packets → 1 free, 24 packets → 3 free — for the 50 g, 100 g and 200 g packs only. */
 export const DEFAULT_TIERS: FreeTier[] = [{ buy: 12, free: 1 }, { buy: 24, free: 3 }];
 

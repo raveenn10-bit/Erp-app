@@ -20,6 +20,10 @@ assert.equal(f.effectiveRules(off, prods).filter(r => r.active).length, 0, 'swit
 const later = [...prods, { variant_id: 'n', label: '100g', grams: 100 }];
 assert.deepEqual(f.effectiveRules(off, later).filter(r => r.active).map(r => r.variantId), ['n'], 'a 100 g pack added after saving gets the default');
 assert.equal(f.effectiveRules([{ variantId: 'a', active: true, tiers: [{ buy: 10, free: 2 }] }], prods).find(r => r.variantId === 'a').tiers[0].buy, 10, 'saved offer wins over default');
+const special = [{ variantId: 'a', active: true, tiers: [{ buy: 12, free: 5 }] }];
+assert.deepEqual(f.rulesForCustomer(T.length ? f.defaultRules(prods) : [], JSON.stringify(special), true), special, 'special customer JSON overrides global rules');
+assert.equal(f.rulesForCustomer(f.defaultRules(prods), null, true).length, 3, 'special customer with no override inherits global rules');
+assert.equal(f.rulesForCustomer(f.defaultRules(prods), JSON.stringify(special), false).length, 3, 'normal customer cannot use a special override');
 const note = f.freeNote([{ name: 'Nugathalawa Ceylon Tea · 100g packet', quantity: 3 }, { name: 'Tea · 50g', quantity: 1 }], 'Deliver Friday');
 assert.equal(note, 'Free issue: Nugathalawa Ceylon Tea · 100g packet × 3, Tea · 50g × 1\nDeliver Friday');
 const back = f.parseFreeNote(note);

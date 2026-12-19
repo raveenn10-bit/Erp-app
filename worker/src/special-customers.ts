@@ -6,6 +6,11 @@ import { creditPolicy, DEFAULT_CREDIT_POLICY, discountPolicy } from "./distribut
 
 const routes = new Hono<Env>();
 const safe = z.string().trim().min(1).max(120);
+const specialFreeIssueRules = z.array(z.object({
+  variantId: z.string().min(1).max(64),
+  active: z.boolean(),
+  tiers: z.array(z.object({ buy: z.number().int().min(1).max(100000), free: z.number().int().min(1).max(100000) })).max(8),
+})).max(500);
 
 routes.get("/pricing-packages", async (c) => {
   const denied = await guard(c, "customers.view");
@@ -92,6 +97,7 @@ routes.put("/customers/:id/special", async (c) => {
       creditDays: z.number().int().min(0).max(45).optional(),
       creditLimitCents: z.number().int().nonnegative().optional(),
       allowFullCredit: z.boolean().nullable().optional(),
+      specialFreeIssueRules: specialFreeIssueRules.nullable().optional(),
     })
     .safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: "Check the special customer details" }, 400);
@@ -116,7 +122,8 @@ routes.put("/customers/:id/special", async (c) => {
   await db
     .prepare(
       `UPDATE customers SET is_special=?,pricing_package_id=?,special_discount_type=COALESCE(?,special_discount_type),special_discount_value=COALESCE(?,special_discount_value),
-       credit_days=COALESCE(?,credit_days),credit_limit_cents=COALESCE(?,credit_limit_cents),allow_full_credit=? WHERE id=?`,
+       credit_days=COALESCE(?,credit_days),credit_limit_cents=COALESCE(?,credit_limit_cents),allow_full_credit=?,
+       special_free_issue_rules=CASE WHEN ?=1 THEN ? WHEN ?=0 THEN NULL ELSE special_free_issue_rules END WHERE id=?`,
     )
     .bind(
       d.isSpecial ? 1 : 0,
@@ -126,6 +133,9 @@ routes.put("/customers/:id/special", async (c) => {
       d.creditDays ?? null,
       d.creditLimitCents ?? null,
       d.allowFullCredit === undefined || d.allowFullCredit === null ? null : d.allowFullCredit ? 1 : 0,
+      d.specialFreeIssueRules !== undefined ? 1 : d.isSpecial ? -1 : 0,
+      d.specialFreeIssueRules == null ? null : JSON.stringify(d.specialFreeIssueRules),
+      d.isSpecial ? 1 : 0,
       id,
     )
     .run();
@@ -139,7 +149,7 @@ routes.get("/special-customers", async (c) => {
   const p = current(c);
   const all = p.admin || (await permission(c, p, "customers.view_all"));
   const rows = await c.env.DB.prepare(
-    `SELECT c.id,c.shop_name,c.owner_name,c.phone,c.address,c.location,c.type,c.credit_days,c.credit_limit_cents,c.special_discount_type,c.special_discount_value,c.allow_full_credit,c.pricing_package_id,pp.name AS package_name,
+    `SELECT c.id,c.shop_name,c.owner_name,c.phone,c.address,c.location,c.type,c.credit_days,c.credit_limit_cents,c.special_discount_type,c.special_discount_value,c.allow_full_credit,c.pricing_package_id,c.special_free_issue_rules,pp.name AS package_name,
        COALESCE((SELECT SUM(i.total_cents-i.paid_cents) FROM invoices i WHERE i.customer_id=c.id AND i.status='posted'),0) AS outstanding_cents,
        COALESCE((SELECT SUM(i.total_cents) FROM invoices i WHERE i.customer_id=c.id AND i.status='posted'),0) AS purchases_cents,
        (SELECT MAX(i.created_at) FROM invoices i WHERE i.customer_id=c.id AND i.status='posted') AS last_purchase_at,
