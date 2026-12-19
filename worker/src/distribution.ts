@@ -10,6 +10,7 @@ import {
   type Env,
   type Principal,
 } from "./security";
+import { voidInvoiceStatements } from "./admin-records";
 import { dueDate, invoiceTotals, lineTotal, normalizeWhatsApp, formatWhatsApp, type Discount } from "./finance";
 
 const routes = new Hono<Env>();
@@ -22,12 +23,13 @@ const discount = z.object({
 const invoiceLine = z.object({
   variantId: z.string().min(1),
   quantity: z.number().int().positive(),
-  priceType: z.enum(["wholesale", "retail", "shop"]),
+  priceType: z.enum(["wholesale", "retail", "shop", "special"]),
   discount: discount.optional(),
 });
 const billingInput = z.object({
   customerId: z.string().min(1),
   warehouseId: z.string().min(1),
+  routeId: z.string().min(1).optional(),
   idempotencyKey: key,
   invoiceDate: z.string().date(),
   items: z.array(invoiceLine).min(1),
@@ -40,6 +42,8 @@ const billingInput = z.object({
   terms: z.string().max(1500).default(""),
   customerWhatsapp: z.string().max(40).optional().default(""),
   draftId: z.string().optional(),
+  /** Admin edit: void this posted invoice and post the new one in the same transaction. */
+  replacesInvoiceId: z.string().min(1).optional(),
 });
 const distributionItems = z
   .array(
@@ -85,19 +89,63 @@ async function checkScope(
   return null;
 }
 
+async function validateRouteSource(
+  db: D1Database,
+  p: Principal,
+  routeId: string | undefined,
+  warehouseId: string,
+  customerId: string,
+) {
+  if (!routeId) return;
+  const route = await db.prepare(
+    `SELECT r.sales_rep_id,r.status,v.stock_warehouse_id,
+      EXISTS(SELECT 1 FROM daily_route_customers rc WHERE rc.route_id=r.id AND rc.customer_id=?) customer_on_route
+     FROM daily_routes r JOIN vehicles v ON v.id=r.vehicle_id WHERE r.id=?`,
+  ).bind(customerId,routeId).first<any>();
+  if(!route || route.status!=="In Progress") throw new Error("An in-progress route is required");
+  if(!p.admin && route.sales_rep_id!==p.id) throw new Error("Route is not assigned to this sales representative");
+  if(!route.customer_on_route) throw new Error("Shop is not assigned to the selected route");
+  if(route.stock_warehouse_id!==warehouseId) throw new Error("Use the assigned vehicle stock location");
+}
+
+export type CreditPolicy = { allowFullCredit: boolean; minUpfrontType: "none" | "fixed" | "percent"; minUpfrontValue: number; defaultCreditDays: number };
+// defaultCreditDays: used when a shop has no credit days of its own (0), so credit bills still work.
+export const DEFAULT_CREDIT_POLICY: CreditPolicy = { allowFullCredit: true, minUpfrontType: "none", minUpfrontValue: 0, defaultCreditDays: 30 };
+export async function creditPolicy(db: D1Database): Promise<CreditPolicy> {
+  const r = await db.prepare("SELECT value FROM system_settings WHERE key='credit_policy'").first<{ value: string }>();
+  try {
+    return { ...DEFAULT_CREDIT_POLICY, ...(r ? JSON.parse(r.value) : {}) };
+  } catch {
+    return DEFAULT_CREDIT_POLICY;
+  }
+}
+
+export type DiscountPolicy = { repDiscountAllowed: boolean; repMaxPercent: number };
+export async function discountPolicy(db: D1Database): Promise<DiscountPolicy> {
+  const r = await db.prepare("SELECT value FROM system_settings WHERE key='discount_policy'").first<{ value: string }>();
+  try {
+    return { repDiscountAllowed: true, repMaxPercent: 100, ...(r ? JSON.parse(r.value) : {}) };
+  } catch {
+    return { repDiscountAllowed: true, repMaxPercent: 100 };
+  }
+}
+
 type VariantRow = {
   id: string;
   retail_cents: number;
   wholesale_cents: number;
   shop_price_cents: number;
   cost_cents: number;
+  stock_multiplier: number;
+  retail_set: number;
+  wholesale_set: number;
 };
 async function variants(db: D1Database, ids: string[]) {
   const rows = new Map<string, VariantRow>();
   for (const id of ids) {
     const row = await db
       .prepare(
-        "SELECT v.id,v.retail_cents,v.wholesale_cents,v.shop_price_cents,v.cost_cents FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=? AND p.active=1",
+        "SELECT v.id,v.retail_cents,v.wholesale_cents,v.shop_price_cents,v.cost_cents,v.stock_multiplier,v.retail_set,v.wholesale_set FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=? AND p.active=1",
       )
       .bind(id)
       .first<VariantRow>();
@@ -107,7 +155,14 @@ async function variants(db: D1Database, ids: string[]) {
   return rows;
 }
 
-function selectedPrice(v: VariantRow, type: "wholesale" | "retail" | "shop") {
+function selectedPrice(v: VariantRow, type: "wholesale" | "retail" | "shop" | "special", special?: Map<string, number>) {
+  if (type === "special") {
+    const sp = special?.get(v.id);
+    if (sp !== undefined) return sp;
+    type = "wholesale"; // product not in the customer's package → normal wholesale price
+  }
+  if (type === "retail" && !v.retail_set) throw new Error("Retail price not set for this product. Ask the admin to set it.");
+  if (type === "wholesale" && !v.wholesale_set) throw new Error("Wholesale price not set for this product. Ask the admin to set it.");
   const price =
     type === "retail"
       ? v.retail_cents
@@ -133,16 +188,46 @@ async function postInvoice(
       .bind(input.idempotencyKey)
       .first();
   if (existing) return { existing };
-  if (new Set(input.items.map((x) => x.variantId)).size !== input.items.length)
+  if (input.replacesInvoiceId && !p.admin)
+    throw new Error("Only an admin can edit a posted invoice");
+  // Same product may appear twice only with different price types (e.g. retail + wholesale in one bill).
+  if (new Set(input.items.map((x) => `${x.variantId}|${x.priceType || ""}`)).size !== input.items.length)
     throw new Error("Duplicate product variants are not allowed");
+  let stockWarehouseId = input.warehouseId;
+  if (input.routeId) {
+    const route = await db.prepare(
+      `SELECT r.id,r.sales_rep_id,r.status,v.stock_warehouse_id,
+        EXISTS(SELECT 1 FROM daily_route_customers rc WHERE rc.route_id=r.id AND rc.customer_id=?) AS customer_on_route
+       FROM daily_routes r JOIN vehicles v ON v.id=r.vehicle_id WHERE r.id=?`,
+    ).bind(input.customerId, input.routeId).first<{
+      id:string;sales_rep_id:string;status:string;stock_warehouse_id:string;customer_on_route:number
+    }>();
+    if (!route || route.status !== "In Progress")
+      throw new Error("An in-progress route is required for route sales");
+    if (!p.admin && route.sales_rep_id !== p.id)
+      throw new Error("Route is not assigned to this sales representative");
+    if (!route.customer_on_route)
+      throw new Error("Shop is not assigned to the selected route");
+    if (input.warehouseId !== route.stock_warehouse_id)
+      throw new Error("Route invoice must use the assigned vehicle stock location");
+    stockWarehouseId = route.stock_warehouse_id;
+  }
   const customer = await db
     .prepare(
-      "SELECT id,credit_days,credit_limit_cents,whatsapp,phone FROM customers WHERE id=? AND active=1",
+      "SELECT c.id,c.credit_days,c.credit_limit_cents,c.whatsapp,c.phone,c.is_special,c.pricing_package_id,c.allow_full_credit,c.special_discount_type,c.special_discount_value,pp.name AS package_name FROM customers c LEFT JOIN pricing_packages pp ON pp.id=c.pricing_package_id AND pp.active=1 WHERE c.id=? AND c.active=1",
     )
     .bind(input.customerId)
-    .first<{ id: string; credit_days: number; credit_limit_cents: number; whatsapp: string; phone: string }>();
+    .first<{ id: string; credit_days: number; credit_limit_cents: number; whatsapp: string; phone: string; is_special: number; pricing_package_id: string | null; allow_full_credit: number | null; package_name: string | null; special_discount_type: string; special_discount_value: number }>();
   if (!customer) throw new Error("Customer unavailable");
-  const scope = await checkScope(c, p, input.customerId, input.warehouseId);
+  // Special customer: prices from the assigned package (stored on each line, so later package changes never touch old bills).
+  const specialPrices = new Map<string, number>();
+  if (customer.is_special && customer.package_name && customer.pricing_package_id) {
+    const pr = await db.prepare("SELECT variant_id,price_cents FROM pricing_package_prices WHERE package_id=?").bind(customer.pricing_package_id).all<{ variant_id: string; price_cents: number }>();
+    for (const r of pr.results) specialPrices.set(r.variant_id, r.price_cents);
+  }
+  if (input.items.some((x) => x.priceType === "special") && !customer.is_special)
+    throw new Error("Special prices are only for Special Customers");
+  const scope = await checkScope(c, p, input.customerId, stockWarehouseId);
   if (scope) return { response: scope };
   const rows = await variants(
     db,
@@ -150,9 +235,10 @@ async function postInvoice(
   );
   const calculated = input.items.map((item) => {
     const variant = rows.get(item.variantId)!;
-    const unitPriceCents = selectedPrice(variant, item.priceType);
+    const unitPriceCents = selectedPrice(variant, item.priceType, specialPrices);
     return {
       ...item,
+      stockMultiplier: Math.max(1, variant.stock_multiplier || 1),
       unitPriceCents,
       costCents: variant.cost_cents,
       shopPriceCents: variant.shop_price_cents,
@@ -167,14 +253,39 @@ async function postInvoice(
     })),
     input.invoiceDiscount as Discount | undefined,
   );
+  if (!p.admin && totals.invoiceDiscountCents > 0) {
+    // Sales reps: bill discount only if the admin allows it, and within the limit.
+    const dp = await discountPolicy(db);
+    const base = totals.totalCents + totals.invoiceDiscountCents;
+    // A Special Customer's own saved discount (set by the admin) is always allowed.
+    const specialAllowance = !customer.is_special ? 0 : customer.special_discount_type === "percent" ? Math.round((base * customer.special_discount_value) / 10000) : customer.special_discount_type === "fixed" ? customer.special_discount_value : 0;
+    const withinSpecial = totals.invoiceDiscountCents <= specialAllowance;
+    if (!withinSpecial && !dp.repDiscountAllowed) throw new Error("Bill discounts are not allowed for sales reps. Ask the admin.");
+    if (!withinSpecial && totals.invoiceDiscountCents > Math.max(specialAllowance, Math.round((base * dp.repMaxPercent) / 100)))
+      throw new Error(`Maximum bill discount for sales reps is ${dp.repMaxPercent}%.`);
+  }
   if (input.amountPaidCents > totals.totalCents)
     throw new Error("Amount paid exceeds invoice total");
   const outstanding = totals.totalCents - input.amountPaidCents;
   let due: string | null = null;
   if (outstanding > 0) {
-    if (customer.credit_days === 0)
-      throw new Error("Customer has no credit terms");
-    const maximum = dueDate(input.invoiceDate, customer.credit_days);
+    // Admin credit policy: full credit allowed? minimum upfront payment? default credit days?
+    const policy = await creditPolicy(db);
+    const creditDays = customer.credit_days || policy.defaultCreditDays;
+    if (!creditDays) throw new Error("Customer has no credit terms");
+    const fullCreditOk = customer.allow_full_credit ?? (policy.allowFullCredit ? 1 : 0);
+    if (input.amountPaidCents === 0 && !fullCreditOk)
+      throw new Error("Full credit is not allowed for this shop. Take a payment now.");
+    const min = policy.minUpfrontType === "percent" ? Math.ceil((totals.totalCents * policy.minUpfrontValue) / 100) : policy.minUpfrontType === "fixed" ? Math.min(policy.minUpfrontValue, totals.totalCents) : 0;
+    if (input.amountPaidCents < min && !(input.amountPaidCents === 0 && customer.allow_full_credit === 1))
+      throw new Error(`Minimum payment now is Rs ${(min / 100).toFixed(2)} (credit policy).`);
+    // Clear message before the database credit-limit guard rejects it.
+    const owed = (await db.prepare("SELECT COALESCE(SUM(total_cents-paid_cents),0) AS o FROM invoices WHERE customer_id=? AND status='posted'").bind(customer.id).first<number>("o")) || 0;
+    if (owed + outstanding > customer.credit_limit_cents)
+      throw new Error(customer.credit_limit_cents <= 0
+        ? "This shop has no credit limit yet. Admin: set a credit limit for the shop (POS → Set credit, or Edit Shop)."
+        : `Credit limit exceeded: limit Rs ${(customer.credit_limit_cents / 100).toFixed(2)}, already owed Rs ${(owed / 100).toFixed(2)}, this bill adds Rs ${(outstanding / 100).toFixed(2)}.`);
+    const maximum = dueDate(input.invoiceDate, creditDays);
     due = input.dueAt || maximum;
     if (due < input.invoiceDate || due > maximum)
       throw new Error(
@@ -196,7 +307,7 @@ async function postInvoice(
         number,
         input.customerId,
         p.id,
-        input.warehouseId,
+        stockWarehouseId,
         totals.totalCents,
         input.amountPaidCents,
         "posted",
@@ -217,6 +328,14 @@ async function postInvoice(
         shareToken,
       ),
   ];
+  let replaced: Awaited<ReturnType<typeof voidInvoiceStatements>> | null = null;
+  if (input.replacesInvoiceId) {
+    replaced = await voidInvoiceStatements(db, input.replacesInvoiceId);
+    // Void first: returns the old stock and releases the old credit before the new invoice is checked.
+    statements.unshift(...replaced.statements);
+  }
+  if(input.routeId) statements.push(db.prepare("INSERT INTO distribution_entity_routes(entity_type,entity_id,route_id) VALUES('invoice',?,?)").bind(id,input.routeId));
+  const stockOut = new Map<string, number>();
   for (const item of calculated) {
     const itemDiscount = invoiceTotals([
       {
@@ -228,7 +347,7 @@ async function postInvoice(
     statements.push(
       db
         .prepare(
-          `INSERT INTO invoice_items(id,invoice_id,variant_id,quantity,unit_price_cents,cost_cents,line_cents,price_type,item_discount_cents,shop_price_cents) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+          `INSERT INTO invoice_items(id,invoice_id,variant_id,quantity,unit_price_cents,cost_cents,line_cents,price_type,item_discount_cents,shop_price_cents,stock_multiplier) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
         )
         .bind(
           uuid(),
@@ -241,34 +360,26 @@ async function postInvoice(
           item.priceType,
           itemDiscount,
           item.shopPriceCents,
+          item.stockMultiplier,
         ),
     );
-    if (!skipStock) {
-      statements.push(
-        db
-          .prepare(
-            "INSERT INTO stock_movements(id,variant_id,from_warehouse,to_warehouse,quantity,reason,reference_id,created_at) VALUES(?,?,?,?,?,?,?,?)",
-          )
-          .bind(
-            uuid(),
-            item.variantId,
-            input.warehouseId,
-            null,
-            item.quantity,
-            "sale",
-            id,
-            created,
-          ),
-      );
-      statements.push(
-        db
-          .prepare(
-            "UPDATE stock_balances SET quantity=quantity-? WHERE warehouse_id=? AND variant_id=?",
-          )
-          .bind(item.quantity, input.warehouseId, item.variantId),
-      );
-    }
+    // One stock movement per product (the same product can be on two lines: retail + wholesale).
+    if (!skipStock) stockOut.set(item.variantId, (stockOut.get(item.variantId) || 0) + item.quantity * item.stockMultiplier);
   }
+  for (const [variantId, units] of stockOut) {
+    const movementId = uuid();
+    statements.push(
+      db
+        .prepare("INSERT INTO stock_movements(id,variant_id,from_warehouse,to_warehouse,quantity,reason,reference_id,created_at) VALUES(?,?,?,?,?,?,?,?)")
+        .bind(movementId, variantId, stockWarehouseId, null, units, "sale", id, created), // catering: 1 billed = 10 stock units
+    );
+    if (input.routeId) statements.push(db.prepare("INSERT INTO stock_movement_metadata(movement_id,transaction_reference,actor_id,route_id,transfer_id) VALUES(?,?,?,?,NULL)").bind(movementId, number, p.id, input.routeId));
+    statements.push(db.prepare("UPDATE stock_balances SET quantity=quantity-? WHERE warehouse_id=? AND variant_id=?").bind(units, stockWarehouseId, variantId));
+  }
+  if (customer.is_special)
+    statements.push(db.prepare("UPDATE invoices SET special_customer=1,pricing_package_name=? WHERE id=?").bind(customer.package_name || "", id));
+  // Keep the shop's route on the bill (stays even if the shop is moved to another route later).
+  statements.push(db.prepare("UPDATE invoices SET area_id=(SELECT area_id FROM customers WHERE id=?1),area_name=(SELECT a.name FROM customers c JOIN sales_areas a ON a.id=c.area_id WHERE c.id=?1) WHERE id=?2").bind(input.customerId, id));
   if (input.amountPaidCents)
     statements.push(
       db
@@ -297,8 +408,10 @@ async function postInvoice(
     p.id,
     "invoice.posted",
     id,
-    JSON.stringify({ sourceType, sourceId, totals }),
+    JSON.stringify({ sourceType, sourceId, routeId: input.routeId || null, stockWarehouseId, totals, replacesInvoiceId: input.replacesInvoiceId || null }),
   );
+  if (replaced)
+    await audit(db, p.id, "invoice.voided", input.replacesInvoiceId!, JSON.stringify({ reason: "edited", replacedBy: id, ...replaced.snapshot }));
   return {
     invoice: {
       id,
@@ -326,14 +439,47 @@ routes.post("/billing/invoices", async (c) => {
 });
 
 routes.get("/billing/settings", async (c) => {
-  const denied = await guard(c, "settings.view");
-  if (denied) return denied;
+  // Read-only invoice defaults (terms, shop price / WhatsApp display): sales reps need them to bill.
+  const p = current(c);
+  if (!(await permission(c, p, "settings.view")) && !(await permission(c, p, "invoices.view")))
+    return c.json({ error: "Forbidden" }, 403);
   const rows = (
     await c.env.DB.prepare(
       "SELECT key,value FROM system_settings WHERE key IN('invoice_show_shop_price','invoice_default_terms','invoice_show_customer_whatsapp')",
     ).all<{ key: string; value: string }>()
   ).results;
   return c.json(Object.fromEntries(rows.map((x) => [x.key, x.value])));
+});
+// Read-only invoice/receipt presentation settings for anyone who can view invoices
+// (sales reps print bills but have no settings.view permission).
+routes.get("/billing/print-settings", async (c) => {
+  const denied = await guard(c, "invoices.view");
+  if (denied) return denied;
+  const rows = (
+    await c.env.DB.prepare(
+      "SELECT key,value FROM system_settings WHERE key IN('invoice_show_shop_price','invoice_show_customer_whatsapp','thermal_printer','free_issue_rules')",
+    ).all<{ key: string; value: string }>()
+  ).results;
+  const map = Object.fromEntries(rows.map((x) => [x.key, x.value]));
+  let thermal: unknown = null;
+  try {
+    thermal = map.thermal_printer ? JSON.parse(map.thermal_printer) : null;
+  } catch {
+    thermal = null;
+  }
+  // null = never configured → the app uses its built-in default (50g/100g/200g: 12 → 1, 24 → 3).
+  let freeIssueRules: unknown = null;
+  try {
+    freeIssueRules = map.free_issue_rules ? JSON.parse(map.free_issue_rules) : null;
+  } catch {
+    freeIssueRules = null;
+  }
+  return c.json({
+    showShopPrice: map.invoice_show_shop_price === "true",
+    showCustomerWhatsapp: map.invoice_show_customer_whatsapp !== "false",
+    thermal,
+    freeIssueRules,
+  });
 });
 routes.patch("/billing/settings", async (c) => {
   const denied = await guard(c, "settings.edit");
@@ -344,6 +490,28 @@ routes.patch("/billing/settings", async (c) => {
       showShopPrice: z.boolean().optional(),
       showCustomerWhatsapp: z.boolean().optional(),
       defaultTerms: z.string().max(1500).optional(),
+      thermalPrinter: z
+        .object({
+          paperWidthMm: z.number().min(40).max(120),
+          printableWidthMm: z.number().min(30).max(120),
+          fontSizePx: z.number().min(8).max(18),
+          marginMm: z.number().min(0).max(10),
+          showLogo: z.boolean(),
+          copies: z.number().int().min(1).max(5),
+        })
+        .refine((t) => t.printableWidthMm <= t.paperWidthMm, "Printable width cannot exceed paper width")
+        .optional(),
+      // Buy-X-get-Y free issue offers applied while billing (e.g. 12 → 1 free, 24 → 3 free).
+      freeIssueRules: z
+        .array(
+          z.object({
+            variantId: z.string().min(1).max(64),
+            active: z.boolean(),
+            tiers: z.array(z.object({ buy: z.number().int().min(1).max(100000), free: z.number().int().min(1).max(100000) })).min(1).max(10),
+          }),
+        )
+        .max(300)
+        .optional(),
     }),
   );
   const stmts: any[] = [];
@@ -359,6 +527,20 @@ routes.patch("/billing/settings", async (c) => {
       c.env.DB.prepare(
         "INSERT INTO system_settings(key,value) VALUES('invoice_show_customer_whatsapp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
       ).bind(String(d.showCustomerWhatsapp)),
+    );
+  }
+  if (d.freeIssueRules !== undefined) {
+    stmts.push(
+      c.env.DB.prepare(
+        "INSERT INTO system_settings(key,value) VALUES('free_issue_rules',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      ).bind(JSON.stringify(d.freeIssueRules)),
+    );
+  }
+  if (d.thermalPrinter !== undefined) {
+    stmts.push(
+      c.env.DB.prepare(
+        "INSERT INTO system_settings(key,value) VALUES('thermal_printer',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      ).bind(JSON.stringify(d.thermalPrinter)),
     );
   }
   if (d.defaultTerms !== undefined) {
@@ -496,6 +678,7 @@ routes.delete("/invoice-drafts/:id", async (c) => {
 const freeIssueInput = z.object({
   customerId: z.string(),
   warehouseId: z.string(),
+  routeId: z.string().optional(),
   issueDate: z.string().date(),
   reason: z.enum(["sample", "promotion", "trial", "replacement", "other"]),
   notes: z.string().max(1000).default(""),
@@ -535,6 +718,8 @@ routes.post("/free-issues", async (c) => {
   if (existing) return c.json(existing);
   if (new Set(d.items.map((x) => x.variantId)).size !== d.items.length)
     return c.json({ error: "Duplicate variants" }, 400);
+  try { await validateRouteSource(db,p,d.routeId,d.warehouseId,d.customerId); }
+  catch(error){ return c.json({error:(error as Error).message},409); }
   const scope = await checkScope(c, p, d.customerId, d.warehouseId);
   if (scope) return scope;
   const rows = await variants(
@@ -567,6 +752,7 @@ routes.post("/free-issues", async (c) => {
           null,
         ),
     ];
+  if(d.routeId) statements.push(db.prepare("INSERT INTO distribution_entity_routes(entity_type,entity_id,route_id) VALUES('free_issue',?,?)").bind(id,d.routeId));
   for (const item of d.items) {
     const v = rows.get(item.variantId)!;
     statements.push(
@@ -577,28 +763,30 @@ routes.post("/free-issues", async (c) => {
         .bind(uuid(), id, item.variantId, item.quantity, v.cost_cents),
     );
     if (d.status === "confirmed") {
+      const movementId=uuid();
       statements.push(
         db
           .prepare(
             "INSERT INTO stock_movements(id,variant_id,from_warehouse,to_warehouse,quantity,reason,reference_id,created_at) VALUES(?,?,?,?,?,?,?,?)",
           )
           .bind(
-            uuid(),
+            movementId,
             item.variantId,
             d.warehouseId,
             null,
-            item.quantity,
+            item.quantity * Math.max(1, v.stock_multiplier || 1),
             "free_issue",
             id,
             stamp,
           ),
       );
+      if(d.routeId) statements.push(db.prepare("INSERT INTO stock_movement_metadata(movement_id,transaction_reference,actor_id,route_id,transfer_id) VALUES(?,?,?,?,NULL)").bind(movementId,reference,p.id,d.routeId));
       statements.push(
         db
           .prepare(
             "UPDATE stock_balances SET quantity=quantity-? WHERE warehouse_id=? AND variant_id=?",
           )
-          .bind(item.quantity, d.warehouseId, item.variantId),
+          .bind(item.quantity * Math.max(1, v.stock_multiplier || 1), d.warehouseId, item.variantId),
       );
     }
   }
@@ -632,7 +820,7 @@ routes.post("/free-issues/:id/confirm", async (c) => {
   const items = (
     await db
       .prepare(
-        "SELECT variant_id,quantity FROM free_issue_items WHERE free_issue_id=?",
+        "SELECT fi.variant_id,fi.quantity*COALESCE(v.stock_multiplier,1) AS quantity FROM free_issue_items fi JOIN product_variants v ON v.id=fi.variant_id WHERE fi.free_issue_id=?",
       )
       .bind(id)
       .all<{ variant_id: string; quantity: number }>()
@@ -697,6 +885,7 @@ routes.get("/free-issues/:id", async (c) => {
 const consignmentInput = z.object({
   customerId: z.string(),
   warehouseId: z.string(),
+  routeId: z.string().optional(),
   issueDate: z.string().date(),
   expectedSettlementDate: z.string().date().nullable().optional(),
   notes: z.string().max(1000).default(""),
@@ -743,6 +932,8 @@ routes.post("/consignments", async (c) => {
   if (existing) return c.json(existing);
   if (new Set(d.items.map((x) => x.variantId)).size !== d.items.length)
     return c.json({ error: "Duplicate variants" }, 400);
+  try { await validateRouteSource(db,p,d.routeId,d.warehouseId,d.customerId); }
+  catch(error){ return c.json({error:(error as Error).message},409); }
   const scope = await checkScope(c, p, d.customerId, d.warehouseId);
   if (scope) return scope;
   await variants(
@@ -774,7 +965,9 @@ routes.post("/consignments", async (c) => {
           null,
         ),
     ];
+  if(d.routeId) statements.push(db.prepare("INSERT INTO distribution_entity_routes(entity_type,entity_id,route_id) VALUES('consignment',?,?)").bind(id,d.routeId));
   for (const item of d.items) {
+    const movementId=uuid();
     statements.push(
       db
         .prepare(
@@ -794,7 +987,7 @@ routes.post("/consignments", async (c) => {
           "INSERT INTO stock_movements(id,variant_id,from_warehouse,to_warehouse,quantity,reason,reference_id,created_at) VALUES(?,?,?,?,?,?,?,?)",
         )
         .bind(
-          uuid(),
+          movementId,
           item.variantId,
           d.warehouseId,
           null,
@@ -804,6 +997,7 @@ routes.post("/consignments", async (c) => {
           stamp,
         ),
     );
+    if(d.routeId) statements.push(db.prepare("INSERT INTO stock_movement_metadata(movement_id,transaction_reference,actor_id,route_id,transfer_id) VALUES(?,?,?,?,NULL)").bind(movementId,reference,p.id,d.routeId));
     statements.push(
       db
         .prepare(

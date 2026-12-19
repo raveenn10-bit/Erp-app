@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import areaRoutes from "./areas";
 import { cors } from "hono/cors";
 import { z } from "zod";
 import {
@@ -20,17 +21,31 @@ import {
 } from "./security";
 import { asCents, dueDate, lineTotal, reminderDate, sumLines } from "./finance";
 import distributionRoutes from "./distribution";
+import logisticsRoutes from "./logistics";
 import creditAlertsRoutes, { processReminders } from "./credit-alerts";
 import { renderPublicInvoiceHtml } from "./public-invoice";
+import adminRecordRoutes, { voidInvoiceStatements } from "./admin-records";
+import trackingRoutes from "./tracking";
+import salesSummaryRoutes from "./sales-summary";
+import specialCustomerRoutes from "./special-customers";
 const app = new Hono<Env>();
 const safe = z.string().trim().min(1).max(180);
 const key = z.string().min(12).max(128);
-const loginSchema = z.object({ email: z.email(), password: z.string().min(8) });
+const loginSchema = z.object({
+  username: z.string().optional(),
+  email: z.string().optional(),
+  login: z.string().optional(),
+  password: z.string().optional(),
+  passcode: z.string().regex(/^\d{4}$/, "Passcode must be 4 digits").optional(),
+});
 const productSchema = z.object({
   name: safe,
   sku: safe,
   barcode: z.string().max(80).optional(),
   categoryId: z.string().optional(),
+  brand: z.string().max(80).default(""),
+  productType: z.string().max(80).default(""),
+  packaging: z.string().max(80).default(""),
   variants: z
     .array(
       z.object({
@@ -42,6 +57,9 @@ const productSchema = z.object({
         shopPriceCents: z.number().int().nonnegative().default(0),
         costCents: z.number().int().nonnegative(),
         lowStock: z.number().int().nonnegative().default(0),
+        stockMultiplier: z.number().int().min(1).max(1000).default(1),
+        retailSet: z.boolean().default(true),
+        wholesaleSet: z.boolean().default(true),
       }),
     )
     .min(1),
@@ -57,6 +75,7 @@ const customerSchema = z.object({
   creditLimitCents: z.number().int().nonnegative().default(0),
   creditDays: z.number().int().min(0).max(45).default(0),
   repId: z.string().optional(),
+  areaId: z.string().max(64).nullable().optional(),
 });
 const invoiceSchema = z.object({
   customerId: z.string().min(1),
@@ -141,30 +160,88 @@ app.post("/api/setup", async (c) => {
   return c.json({ ok: true }, 201);
 });
 app.post("/api/login", async (c) => {
-  const { email, password } = await json(c, loginSchema);
-  const login = email.toLowerCase();
+  const d = await json(c, loginSchema);
+  const identifier = (d.username || d.login || d.email || "").trim();
   const db = c.env.DB;
+  const rateKey = identifier ? identifier.toLowerCase() : `pin_${c.req.header("cf-connecting-ip") || "local"}`;
+
   const attempt = await db
     .prepare("SELECT attempts,window_start FROM login_attempts WHERE key=?")
-    .bind(login)
+    .bind(rateKey)
     .first<{ attempts: number; window_start: string }>();
   if (
     attempt &&
     Date.now() - Date.parse(attempt.window_start) < 900000 &&
-    attempt.attempts >= 5
+    attempt.attempts >= 10
   )
     return c.json({ error: "Too many attempts. Try later." }, 429);
-  const u = await db
-    .prepare("SELECT id,password_hash,active FROM users WHERE email=?")
-    .bind(login)
-    .first<{ id: string; password_hash: string; active: number }>();
-  if (!u || !u.active || !(await verifyPassword(password, u.password_hash))) {
+
+  type UserRow = {
+    id: string;
+    password_hash: string;
+    passcode_hash: string | null;
+    active: number;
+    name: string;
+    username: string | null;
+    email: string;
+  };
+  let u: UserRow | null = null;
+
+  if (d.passcode) {
+    if (identifier) {
+      const candidate = await db
+        .prepare(
+          "SELECT id,password_hash,passcode_hash,active,name,username,email FROM users WHERE LOWER(username)=LOWER(?) OR LOWER(email)=LOWER(?)",
+        )
+        .bind(identifier, identifier)
+        .first<UserRow>();
+      if (
+        candidate &&
+        candidate.active &&
+        candidate.passcode_hash &&
+        (await verifyPassword(d.passcode, candidate.passcode_hash))
+      ) {
+        u = candidate;
+      }
+    } else {
+      const candidates = await db
+        .prepare(
+          "SELECT id,password_hash,passcode_hash,active,name,username,email FROM users WHERE active=1 AND passcode_hash IS NOT NULL",
+        )
+        .all<UserRow>();
+      for (const row of candidates.results || []) {
+        if (
+          row.passcode_hash &&
+          (await verifyPassword(d.passcode, row.passcode_hash))
+        ) {
+          u = row;
+          break;
+        }
+      }
+    }
+  } else if (d.password && identifier) {
+    const candidate = await db
+      .prepare(
+        "SELECT id,password_hash,passcode_hash,active,name,username,email FROM users WHERE LOWER(username)=LOWER(?) OR LOWER(email)=LOWER(?)",
+      )
+      .bind(identifier, identifier)
+      .first<UserRow>();
+    if (
+      candidate &&
+      candidate.active &&
+      (await verifyPassword(d.password, candidate.password_hash))
+    ) {
+      u = candidate;
+    }
+  }
+
+  if (!u || !u.active) {
     await db
       .prepare(
         `INSERT INTO login_attempts(key,attempts,window_start) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN window_start<? THEN 1 ELSE attempts+1 END,window_start=CASE WHEN window_start<? THEN excluded.window_start ELSE window_start END`,
       )
       .bind(
-        login,
+        rateKey,
         now(),
         new Date(Date.now() - 900000).toISOString(),
         new Date(Date.now() - 900000).toISOString(),
@@ -172,7 +249,8 @@ app.post("/api/login", async (c) => {
       .run();
     return c.json({ error: "Invalid credentials" }, 401);
   }
-  await db.prepare("DELETE FROM login_attempts WHERE key=?").bind(login).run();
+
+  await db.prepare("DELETE FROM login_attempts WHERE key=?").bind(rateKey).run();
   const token = uuid() + uuid();
   await db
     .prepare("INSERT INTO sessions VALUES(?,?,?,?,?)")
@@ -189,7 +267,16 @@ app.post("/api/login", async (c) => {
     sessionCookie(token, new URL(c.req.url).protocol === "https:"),
   );
   await audit(db, u.id, "login", u.id);
-  return c.json({ ok: true });
+  return c.json({
+    ok: true,
+    user: { id: u.id, name: u.name, username: u.username },
+  });
+});
+app.get("/view/product-image/:id", async (c) => {
+  const r = await c.env.DB.prepare("SELECT mime,data_base64,updated_at FROM product_images WHERE product_id=?").bind(c.req.param("id")).first<{ mime: string; data_base64: string; updated_at: string }>();
+  if (!r) return c.body(null, 404);
+  const bin = Uint8Array.from(atob(r.data_base64), (ch) => ch.charCodeAt(0));
+  return new Response(bin, { headers: { "Content-Type": r.mime, "Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff" } });
 });
 app.get("/view/invoice/:token", async (c) => {
   const token = c.req.param("token");
@@ -209,11 +296,20 @@ app.get("/view/invoice/:token", async (c) => {
       .bind(invoice.id)
       .all()
   ).results;
+  // The global CSP (default-src 'none') blocks this page's inline styles, so
+  // customers saw unstyled HTML. This page only: allow its own inline styles,
+  // same-origin images and one nonce'd script for the print button.
+  const nonce = crypto.randomUUID().replace(/-/g, "");
+  c.header(
+    "Content-Security-Policy",
+    `default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+  );
   const html = renderPublicInvoiceHtml({
     invoice,
     items,
     showShopPrice: (invoice as any).show_shop_price === "true",
     showCustomerWhatsapp: (invoice as any).show_customer_whatsapp !== "false",
+    nonce,
   });
   return c.html(html);
 });
@@ -241,7 +337,13 @@ app.get("/api/public/invoices/:token", async (c) => {
 
 app.use("/api/*", requireUser);
 app.route("/api", distributionRoutes);
+app.route("/api", logisticsRoutes);
 app.route("/api", creditAlertsRoutes);
+app.route("/api", adminRecordRoutes);
+app.route("/api", trackingRoutes);
+app.route("/api", salesSummaryRoutes);
+app.route("/api", areaRoutes);
+app.route("/api", specialCustomerRoutes);
 app.get("/api/me", async (c) => c.json({ user: current(c) }));
 app.post("/api/logout", async (c) => {
   const token = c.req
@@ -258,24 +360,59 @@ app.post("/api/change-password", async (c) => {
   const p = current(c),
     d = await json(
       c,
-      z.object({ current: z.string(), next: z.string().min(8).max(200) }),
+      z.object({
+        current: z.string().optional(),
+        next: z.string().min(6).max(200).optional(),
+        username: z.string().min(2).max(40).optional(),
+        passcode: z.string().regex(/^\d{4}$/, "Passcode must be 4 digits").optional(),
+      }),
     );
   const row = await c.env.DB.prepare(
-    "SELECT password_hash FROM users WHERE id=?",
+    "SELECT password_hash, passcode_hash FROM users WHERE id=?",
   )
     .bind(p.id)
-    .first<{ password_hash: string }>();
-  if (!row || !(await verifyPassword(d.current, row.password_hash)))
-    return c.json({ error: "Incorrect password" }, 403);
-  await c.env.DB.batch([
-    c.env.DB.prepare("UPDATE users SET password_hash=? WHERE id=?").bind(
-      await passwordHash(d.next),
+    .first<{ password_hash: string; passcode_hash: string | null }>();
+  if (!row) return c.json({ error: "User not found" }, 404);
+
+  if (d.next) {
+    if (d.current) {
+      if (!(await verifyPassword(d.current, row.password_hash))) {
+        return c.json({ error: "Incorrect current password" }, 403);
+      }
+    } else if (!p.admin) {
+      return c.json({ error: "Current password required" }, 400);
+    }
+  }
+
+  if (d.username) {
+    const existing = await c.env.DB.prepare(
+      "SELECT id FROM users WHERE LOWER(username)=LOWER(?) AND id!=?",
+    )
+      .bind(d.username.trim(), p.id)
+      .first();
+    if (existing) return c.json({ error: "Username already taken" }, 400);
+  }
+
+  const newPwHash = d.next ? await passwordHash(d.next) : null;
+  const newPinHash = d.passcode ? await passwordHash(d.passcode) : null;
+
+  await c.env.DB.prepare(
+    `UPDATE users SET
+      username = COALESCE(?, username),
+      password_hash = COALESCE(?, password_hash),
+      passcode_hash = COALESCE(?, passcode_hash)
+     WHERE id = ?`,
+  )
+    .bind(
+      d.username ? d.username.trim() : null,
+      newPwHash,
+      newPinHash,
       p.id,
-    ),
-    c.env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(p.id),
-  ]);
-  c.header("Set-Cookie", clearCookie(new URL(c.req.url).protocol === "https:"));
-  return c.json({ ok: true });
+    )
+    .run();
+
+  await audit(c.env.DB, p.id, "user.credentials_changed", p.id);
+  return c.json({ ok: true, relogin: false });
 });
 app.get("/api/settings", async (c) => {
   const denied = await guard(c, "settings.view");
@@ -312,7 +449,7 @@ app.get("/api/users", async (c) => {
   return c.json(
     (
       await c.env.DB.prepare(
-        "SELECT id,name,email,role_id,active,created_at FROM users ORDER BY created_at DESC LIMIT 500",
+        "SELECT id,name,username,email,role_id,active,created_at,(passcode_hash IS NOT NULL) AS has_passcode FROM users ORDER BY created_at DESC LIMIT 500",
       ).all()
     ).results,
   );
@@ -323,8 +460,10 @@ app.post("/api/users", async (c) => {
     c,
     z.object({
       name: safe,
-      email: z.email(),
-      password: z.string().min(8).max(200),
+      username: z.string().min(2).max(40),
+      email: z.string().email().optional(),
+      password: z.string().min(6).max(200),
+      passcode: z.string().regex(/^\d{4}$/, "Passcode must be 4 digits").optional(),
       roleId: z.string().min(1),
     }),
   );
@@ -332,22 +471,48 @@ app.post("/api/users", async (c) => {
     .bind(d.roleId)
     .first();
   if (!role) return c.json({ error: "Invalid role" }, 400);
+
+  const cleanUsername = d.username.trim();
+  const existingUser = await c.env.DB.prepare(
+    "SELECT id FROM users WHERE LOWER(username)=LOWER(?)",
+  )
+    .bind(cleanUsername)
+    .first();
+  if (existingUser) return c.json({ error: "Username already taken" }, 400);
+
+  const emailToUse = (d.email?.trim() || `${cleanUsername.toLowerCase()}@nugathalawa.erp`).toLowerCase();
+  const existingEmail = await c.env.DB.prepare(
+    "SELECT id FROM users WHERE LOWER(email)=LOWER(?)",
+  )
+    .bind(emailToUse)
+    .first();
+  if (existingEmail) return c.json({ error: "Email already taken" }, 400);
+
   const id = uuid();
+  const stockWarehouseId = uuid();
+  const pwHash = await passwordHash(d.password);
+  const pinHash = d.passcode ? await passwordHash(d.passcode) : null;
+
   await c.env.DB.batch([
-    c.env.DB.prepare("INSERT INTO users VALUES(?,?,?,?,?,?,?)").bind(
+    c.env.DB.prepare(
+      "INSERT INTO users(id,name,username,email,password_hash,passcode_hash,role_id,active,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+    ).bind(
       id,
       d.name,
-      d.email.toLowerCase(),
-      await passwordHash(d.password),
+      cleanUsername,
+      emailToUse,
+      pwHash,
+      pinHash,
       d.roleId,
       1,
       now(),
     ),
     c.env.DB.prepare("INSERT INTO warehouses VALUES(?,?,?)").bind(
-      uuid(),
+      stockWarehouseId,
       `${d.name} stock`,
       id,
     ),
+    c.env.DB.prepare("INSERT INTO warehouse_metadata(warehouse_id,location_type,active) VALUES(?,'sales_rep',1)").bind(stockWarehouseId),
   ]);
   await audit(c.env.DB, current(c).id, "user.created", id);
   return c.json({ id }, 201);
@@ -355,28 +520,65 @@ app.post("/api/users", async (c) => {
 app.patch("/api/users/:id", async (c) => {
   if (!current(c).admin) return c.json({ error: "Forbidden" }, 403);
   const id = c.req.param("id");
-  if (id === current(c).id)
-    return c.json({ error: "Cannot change own account" }, 400);
   const d = await json(
     c,
-    z.object({ active: z.boolean().optional(), roleId: z.string().optional() }),
+    z.object({
+      name: safe.optional(),
+      username: z.string().min(2).max(40).optional(),
+      email: z.string().email().optional(),
+      password: z.string().min(6).max(200).optional(),
+      passcode: z.string().regex(/^\d{4}$/, "Passcode must be 4 digits").optional(),
+      active: z.boolean().optional(),
+      roleId: z.string().optional(),
+    }),
   );
+  if (id === current(c).id) {
+    if (d.active === false) return c.json({ error: "Cannot deactivate own admin account" }, 400);
+    if (d.roleId && d.roleId !== "admin") return c.json({ error: "Cannot change own admin role" }, 400);
+  }
+  if (d.username) {
+    const existing = await c.env.DB.prepare(
+      "SELECT id FROM users WHERE LOWER(username)=LOWER(?) AND id!=?",
+    )
+      .bind(d.username.trim(), id)
+      .first();
+    if (existing) return c.json({ error: "Username already taken" }, 400);
+  }
   if (d.roleId) {
     const r = await c.env.DB.prepare("SELECT id FROM roles WHERE id=?")
       .bind(d.roleId)
       .first();
     if (!r) return c.json({ error: "Invalid role" }, 400);
   }
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      "UPDATE users SET active=COALESCE(?,active),role_id=COALESCE(?,role_id) WHERE id=?",
-    ).bind(
-      d.active === undefined ? null : Number(d.active),
-      d.roleId ?? null,
-      id,
-    ),
-    c.env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(id),
-  ]);
+
+  const pwHash = d.password ? await passwordHash(d.password) : null;
+  const pinHash = d.passcode ? await passwordHash(d.passcode) : null;
+
+  await c.env.DB.prepare(
+    `UPDATE users SET 
+      name = COALESCE(?, name),
+      username = COALESCE(?, username),
+      email = COALESCE(?, email),
+      password_hash = COALESCE(?, password_hash),
+      passcode_hash = COALESCE(?, passcode_hash),
+      active = COALESCE(?, active),
+      role_id = COALESCE(?, role_id)
+     WHERE id = ?`,
+  ).bind(
+    d.name ?? null,
+    d.username ? d.username.trim() : null,
+    d.email ? d.email.toLowerCase() : null,
+    pwHash,
+    pinHash,
+    d.active === undefined ? null : Number(d.active),
+    d.roleId ?? null,
+    id,
+  ).run();
+
+  if (d.password || d.active === false) {
+    await c.env.DB.prepare("DELETE FROM sessions WHERE user_id=? AND token_hash!=COALESCE((SELECT token_hash FROM sessions WHERE user_id=? ORDER BY created_at DESC LIMIT 1), '')").bind(id, current(c).id).run();
+  }
+
   await audit(c.env.DB, current(c).id, "user.updated", id);
   return c.json({ ok: true });
 });
@@ -442,14 +644,46 @@ app.patch("/api/users/:id/permissions", async (c) => {
 app.post("/api/users/:id/reset-password", async (c) => {
   if (!current(c).admin) return c.json({ error: "Forbidden" }, 403);
   const id = c.req.param("id"),
-    d = await json(c, z.object({ newPassword: z.string().min(8).max(200) }));
-  await c.env.DB.batch([
-    c.env.DB.prepare("UPDATE users SET password_hash=? WHERE id=?").bind(
-      await passwordHash(d.newPassword),
+    d = await json(
+      c,
+      z.object({
+        newPassword: z.string().min(6).max(200).optional(),
+        newPasscode: z.string().regex(/^\d{4}$/, "Passcode must be 4 digits").optional(),
+        newUsername: z.string().min(2).max(40).optional(),
+      }),
+    );
+  if (!d.newPassword && !d.newPasscode && !d.newUsername) {
+    return c.json({ error: "No changes provided" }, 400);
+  }
+  if (d.newUsername) {
+    const existing = await c.env.DB.prepare(
+      "SELECT id FROM users WHERE LOWER(username)=LOWER(?) AND id!=?",
+    )
+      .bind(d.newUsername.trim(), id)
+      .first();
+    if (existing) return c.json({ error: "Username already taken" }, 400);
+  }
+  const pwHash = d.newPassword ? await passwordHash(d.newPassword) : null;
+  const pinHash = d.newPasscode ? await passwordHash(d.newPasscode) : null;
+
+  await c.env.DB.prepare(
+    `UPDATE users SET
+      username = COALESCE(?, username),
+      password_hash = COALESCE(?, password_hash),
+      passcode_hash = COALESCE(?, passcode_hash)
+     WHERE id = ?`,
+  )
+    .bind(
+      d.newUsername ? d.newUsername.trim() : null,
+      pwHash,
+      pinHash,
       id,
-    ),
-    c.env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(id),
-  ]);
+    )
+    .run();
+
+  if (d.newPassword) {
+    await c.env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(id).run();
+  }
   await audit(c.env.DB, current(c).id, "password.reset", id);
   return c.json({ ok: true });
 });
@@ -459,7 +693,7 @@ app.get("/api/products", async (c) => {
   return c.json(
     (
       await c.env.DB.prepare(
-        "SELECT p.id,p.name,p.sku,p.barcode,p.active,v.id AS variant_id,v.label,v.unit,v.grams,v.retail_cents,v.wholesale_cents,v.shop_price_cents,v.low_stock,COALESCE(s.quantity,0) AS main_stock FROM products p JOIN product_variants v ON v.product_id=p.id LEFT JOIN stock_balances s ON s.variant_id=v.id AND s.warehouse_id=? ORDER BY p.name LIMIT 500",
+        "SELECT p.id,p.name,p.sku,p.barcode,p.active,p.brand,p.packaging,p.product_type,p.image_url,p.category_id,cat.name AS category,v.id AS variant_id,v.label,v.unit,v.grams,v.retail_cents,v.wholesale_cents,v.shop_price_cents,v.low_stock,v.stock_multiplier,v.retail_set,v.wholesale_set,COALESCE(s.quantity,0) AS main_stock FROM products p JOIN product_variants v ON v.product_id=p.id LEFT JOIN categories cat ON cat.id=p.category_id LEFT JOIN stock_balances s ON s.variant_id=v.id AND s.warehouse_id=? WHERE p.active=1 ORDER BY p.name LIMIT 500",
       )
         .bind("main")
         .all()
@@ -474,13 +708,13 @@ app.post("/api/products", async (c) => {
   const stmts = [
     db
       .prepare(
-        "INSERT INTO products(id,category_id,name,sku,barcode,active,created_at) VALUES(?,?,?,?,?,1,?)",
+        "INSERT INTO products(id,category_id,name,sku,barcode,active,created_at,brand,product_type,packaging) VALUES(?,?,?,?,?,1,?,?,?,?)",
       )
-      .bind(id, d.categoryId ?? null, d.name, d.sku, d.barcode ?? null, now()),
+      .bind(id, d.categoryId || null, d.name, d.sku, d.barcode || null, now(), d.brand, d.productType, d.packaging),
     ...d.variants.map((v) =>
       db
         .prepare(
-          "INSERT INTO product_variants(id,product_id,label,unit,grams,retail_cents,wholesale_cents,cost_cents,low_stock,shop_price_cents) VALUES(?,?,?,?,?,?,?,?,?,?)",
+          "INSERT INTO product_variants(id,product_id,label,unit,grams,retail_cents,wholesale_cents,cost_cents,low_stock,shop_price_cents,stock_multiplier,retail_set,wholesale_set) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
         )
         .bind(
           uuid(),
@@ -488,11 +722,14 @@ app.post("/api/products", async (c) => {
           v.label,
           v.unit,
           v.grams ?? null,
-          v.retailCents,
-          v.wholesaleCents,
+          v.retailSet ? v.retailCents : 0,
+          v.wholesaleSet ? v.wholesaleCents : 0,
           v.costCents,
           v.lowStock,
           v.shopPriceCents,
+          v.stockMultiplier,
+          v.retailSet ? 1 : 0,
+          v.wholesaleSet ? 1 : 0,
         ),
     ),
   ];
@@ -506,8 +743,8 @@ app.get("/api/customers", async (c) => {
   const p = current(c);
   const q =
     p.admin || (await permission(c, p, "customers.view_all"))
-      ? "SELECT * FROM customers ORDER BY created_at DESC LIMIT 500"
-      : "SELECT c.* FROM customers c JOIN customer_assignments a ON a.customer_id=c.id WHERE a.rep_id=? ORDER BY c.created_at DESC LIMIT 500";
+      ? "SELECT c.*,ar.name AS area_name FROM customers c LEFT JOIN sales_areas ar ON ar.id=c.area_id WHERE c.active=1 ORDER BY c.created_at DESC LIMIT 1000"
+      : "SELECT c.*,ar.name AS area_name FROM customers c JOIN customer_assignments a ON a.customer_id=c.id LEFT JOIN sales_areas ar ON ar.id=c.area_id WHERE a.rep_id=? AND c.active=1 ORDER BY c.created_at DESC LIMIT 1000";
   return c.json(
     (
       await c.env.DB.prepare(q)
@@ -516,6 +753,20 @@ app.get("/api/customers", async (c) => {
     ).results,
   );
 });
+/** Same shop name in the same route (or same name + same phone anywhere) is treated as the same shop. */
+async function duplicateCustomer(db: D1Database, shopName: string, phone: string, areaId: string | null, exceptId: string | null) {
+  const digits = (phone || "").replace(/\D/g, "").slice(-9);
+  const row = await db
+    .prepare(
+      `SELECT shop_name FROM customers WHERE active=1 AND id<>COALESCE(?4,'') AND (
+         (lower(trim(shop_name))=lower(trim(?1)) AND COALESCE(area_id,'')=COALESCE(?3,''))
+         OR (length(?2)>=9 AND lower(trim(shop_name))=lower(trim(?1)) AND substr(replace(replace(replace(phone,' ',''),'-',''),'+',''),-9)=?2))`,
+    )
+    .bind(shopName, digits, areaId, exceptId)
+    .first<{ shop_name: string }>();
+  return row ? `This shop already exists: "${row.shop_name}" (same name in this route).` : "";
+}
+
 app.post("/api/customers", async (c) => {
   const denied = await guard(c, "customers.create");
   if (denied) return denied;
@@ -534,9 +785,14 @@ app.post("/api/customers", async (c) => {
       403,
     );
   const rep = p.admin ? d.repId : p.id;
+  const areaId = d.areaId || null;
+  if (areaId && !(await db.prepare("SELECT 1 FROM sales_areas WHERE id=? AND active=1").bind(areaId).first()))
+    return c.json({ error: "Choose a valid route / area" }, 400);
+  const dup = await duplicateCustomer(db, d.shopName, d.phone, areaId, null);
+  if (dup) return c.json({ error: dup }, 409);
   await db.batch([
     db
-      .prepare("INSERT INTO customers VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
+      .prepare("INSERT INTO customers(id,shop_name,owner_name,phone,whatsapp,address,location,type,credit_limit_cents,credit_days,active,created_at,area_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
       .bind(
         id,
         d.shopName,
@@ -550,6 +806,7 @@ app.post("/api/customers", async (c) => {
         d.creditDays,
         1,
         now(),
+        areaId,
       ),
     ...(rep
       ? [
@@ -580,6 +837,10 @@ app.post("/api/stock/adjust", async (c) => {
     id = uuid(),
     from = d.delta < 0 ? d.warehouseId : null,
     to = d.delta > 0 ? d.warehouseId : null;
+  if (d.delta < 0) {
+    const have = await db.prepare("SELECT quantity FROM stock_balances WHERE warehouse_id=? AND variant_id=?").bind(d.warehouseId, d.variantId).first<number>("quantity");
+    if ((have ?? 0) < -d.delta) return c.json({ error: `Not enough stock to remove ${-d.delta} (have ${have ?? 0})` }, 400);
+  }
   await db.batch([
     db
       .prepare("INSERT INTO stock_movements VALUES(?,?,?,?,?,?,?,?)")
@@ -593,11 +854,12 @@ app.post("/api/stock/adjust", async (c) => {
         null,
         now(),
       ),
-    db
-      .prepare(
-        "INSERT INTO stock_balances VALUES(?,?,?) ON CONFLICT(warehouse_id,variant_id) DO UPDATE SET quantity=quantity+excluded.quantity",
-      )
-      .bind(d.warehouseId, d.variantId, d.delta),
+    // Reducing stock: plain UPDATE (an upsert with a negative value trips the quantity>=0 check).
+    d.delta < 0
+      ? db.prepare("UPDATE stock_balances SET quantity=quantity+? WHERE warehouse_id=? AND variant_id=?").bind(d.delta, d.warehouseId, d.variantId)
+      : db
+          .prepare("INSERT INTO stock_balances VALUES(?,?,?) ON CONFLICT(warehouse_id,variant_id) DO UPDATE SET quantity=quantity+excluded.quantity")
+          .bind(d.warehouseId, d.variantId, d.delta),
   ]);
   await audit(db, current(c).id, "stock.adjusted", id);
   return c.json({ id }, 201);
@@ -643,7 +905,12 @@ app.get("/api/stock", async (c) => {
   return c.json(
     (
       await c.env.DB.prepare(
-        `SELECT b.*,v.label,p.name,w.name AS warehouse FROM stock_balances b JOIN product_variants v ON v.id=b.variant_id JOIN products p ON p.id=v.product_id JOIN warehouses w ON w.id=b.warehouse_id WHERE (?=1 OR w.rep_id=?) ORDER BY p.name LIMIT 500`,
+        `SELECT b.*,v.label,p.name,w.name AS warehouse,COALESCE(wm.location_type,CASE WHEN w.rep_id IS NULL THEN 'warehouse' ELSE 'sales_rep' END) AS location_type,
+          COALESCE(s.reserved_quantity,0) AS reserved_quantity,COALESCE(s.allocated_quantity,0) AS allocated_quantity,COALESCE(s.damaged_quantity,0) AS damaged_quantity,
+          MAX(0,b.quantity-COALESCE(s.reserved_quantity,0)-COALESCE(s.allocated_quantity,0)) AS available_quantity
+         FROM stock_balances b JOIN product_variants v ON v.id=b.variant_id JOIN products p ON p.id=v.product_id JOIN warehouses w ON w.id=b.warehouse_id
+         LEFT JOIN warehouse_metadata wm ON wm.warehouse_id=w.id LEFT JOIN stock_balance_status s ON s.warehouse_id=b.warehouse_id AND s.variant_id=b.variant_id
+         WHERE p.active=1 AND (?=1 OR w.rep_id=?) ORDER BY p.name LIMIT 500`,
       )
         .bind(p.admin, p.id)
         .all()
@@ -844,7 +1111,7 @@ app.get("/api/invoices", async (c) => {
   return c.json(
     (
       await c.env.DB.prepare(
-        `SELECT i.id,i.number,i.total_cents,i.paid_cents,i.due_at,i.status,i.created_at,c.shop_name FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE (?=1 OR i.rep_id=?) ORDER BY i.created_at DESC LIMIT 200`,
+        `SELECT i.id,i.number,i.total_cents,i.paid_cents,i.due_at,i.status,i.created_at,c.shop_name,(i.item_discount_cents+i.invoice_discount_cents) AS discount_cents,i.special_customer FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE (?=1 OR i.rep_id=?) ORDER BY i.created_at DESC LIMIT 200`,
       )
         .bind(p.admin, p.id)
         .all()
@@ -859,7 +1126,7 @@ app.get("/api/invoices/:id", async (c) => {
     db = c.env.DB;
   const invoice = await db
     .prepare(
-      `SELECT i.*,c.shop_name,c.address,c.whatsapp,b.name AS business_name,b.address AS business_address,b.phone AS business_phone,b.whatsapp AS business_whatsapp,b.email AS business_email FROM invoices i JOIN customers c ON c.id=i.customer_id CROSS JOIN business_settings b WHERE i.id=? AND (?=1 OR i.rep_id=?)`,
+      `SELECT i.*,c.shop_name,c.owner_name,c.address,c.whatsapp,u.name AS rep_name,b.name AS business_name,b.address AS business_address,b.phone AS business_phone,b.whatsapp AS business_whatsapp,b.email AS business_email FROM invoices i JOIN customers c ON c.id=i.customer_id LEFT JOIN users u ON u.id=i.rep_id CROSS JOIN business_settings b WHERE i.id=? AND (?=1 OR i.rep_id=?)`,
     )
     .bind(id, p.admin, p.id)
     .first();
@@ -877,54 +1144,15 @@ app.get("/api/invoices/:id", async (c) => {
 app.post("/api/invoices/:id/cancel", async (c) => {
   if (!current(c).admin) return c.json({ error: "Admin only" }, 403);
   const id = c.req.param("id"),
-    db = c.env.DB,
-    invoice = await db
-      .prepare("SELECT * FROM invoices WHERE id=?")
-      .bind(id)
-      .first<{ status: string; paid_cents: number; warehouse_id: string }>();
-  if (!invoice || invoice.status !== "posted")
-    return c.json({ error: "Invoice not found or already cancelled" }, 404);
-  if (invoice.paid_cents)
-    return c.json(
-      { error: "Refund recorded payments before cancellation" },
-      409,
-    );
-  const items = (
-    await db
-      .prepare(
-        "SELECT variant_id,quantity FROM invoice_items WHERE invoice_id=?",
-      )
-      .bind(id)
-      .all<{ variant_id: string; quantity: number }>()
-  ).results;
-  await db.batch([
-    db
-      .prepare(
-        "UPDATE invoices SET status='cancelled',cancelled_at=? WHERE id=? AND status='posted' AND paid_cents=0",
-      )
-      .bind(now(), id),
-    ...items.flatMap((x) => [
-      db
-        .prepare("INSERT INTO stock_movements VALUES(?,?,?,?,?,?,?,?)")
-        .bind(
-          uuid(),
-          x.variant_id,
-          null,
-          invoice.warehouse_id,
-          x.quantity,
-          "invoice_reversal",
-          id,
-          now(),
-        ),
-      db
-        .prepare(
-          "INSERT INTO stock_balances VALUES(?,?,?) ON CONFLICT(warehouse_id,variant_id) DO UPDATE SET quantity=quantity+excluded.quantity",
-        )
-        .bind(invoice.warehouse_id, x.variant_id, x.quantity),
-    ]),
-  ]);
-  await audit(db, current(c).id, "invoice.cancelled", id);
-  return c.json({ ok: true });
+    db = c.env.DB;
+  try {
+    const { statements, snapshot } = await voidInvoiceStatements(db, id);
+    await db.batch(statements);
+    await audit(db, current(c).id, "invoice.cancelled", id, JSON.stringify(snapshot));
+    return c.json({ ok: true });
+  } catch (error) {
+    return c.json({ error: (error as Error).message }, 409);
+  }
 });
 app.post("/api/payments", async (c) => {
   const denied = await guard(c, "payments.create");
@@ -1047,7 +1275,21 @@ app.get("/api/dashboard", async (c) => {
         .bind(p.admin, p.id)
         .first(),
     ]);
+  const week = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Colombo" }).format(new Date(Date.now() + 7 * 864e5));
+  const [collected, special, upcoming, overdueN, stockUnits] = await Promise.all([
+    db.prepare(`SELECT COALESCE(SUM(pay.amount_cents),0) AS amount FROM payments pay JOIN invoices i ON i.id=pay.invoice_id WHERE pay.created_at>=? AND (?=1 OR i.rep_id=?)`).bind(start, p.admin, p.id).first<{ amount: number }>(),
+    db.prepare(p.admin ? "SELECT COUNT(*) AS count FROM customers WHERE active=1 AND is_special=1" : "SELECT COUNT(*) AS count FROM customer_assignments a JOIN customers c ON c.id=a.customer_id WHERE c.active=1 AND c.is_special=1 AND a.rep_id=?").bind(...args).first<{ count: number }>(),
+    db.prepare(`SELECT COUNT(*) AS count,COALESCE(SUM(total_cents-paid_cents),0) AS amount FROM invoices WHERE status='posted' AND total_cents>paid_cents AND due_at>=? AND due_at<=? AND ${scope}`).bind(localDay, week, ...args).first<{ count: number; amount: number }>(),
+    db.prepare(`SELECT COUNT(*) AS count FROM invoices WHERE status='posted' AND total_cents>paid_cents AND due_at<? AND ${scope}`).bind(localDay, ...args).first<{ count: number }>(),
+    db.prepare(`SELECT COALESCE(SUM(b.quantity),0) AS units FROM stock_balances b JOIN warehouses w ON w.id=b.warehouse_id WHERE (?=1 OR w.rep_id=?)`).bind(p.admin, p.id).first<{ units: number }>(),
+  ]);
   return c.json({
+    cashCollectedTodayCents: collected?.amount ?? 0,
+    specialCustomers: special?.count ?? 0,
+    upcomingCreditCents: upcoming?.amount ?? 0,
+    upcomingCreditCount: upcoming?.count ?? 0,
+    overdueCount: overdueN?.count ?? 0,
+    availableStockUnits: stockUnits?.units ?? 0,
     totalSalesCents: (sales as any)?.amount ?? 0,
     todaySalesCents: (today as any)?.amount ?? 0,
     monthlySalesCents: (monthly as any)?.amount ?? 0,
@@ -1292,13 +1534,17 @@ app.post("/api/credit-notes", async (c) => {
   ];
   for (const item of d.items) {
     const lineCents = item.quantity * item.unitPriceCents;
-    stmts.push(db.prepare("INSERT INTO credit_note_items VALUES(?,?,?,?,?,?)").bind(
-      uuid(), id, item.variantId, item.quantity, item.unitPriceCents, lineCents
+    stmts.push(db.prepare("INSERT INTO credit_note_items(id,credit_note_id,variant_id,quantity,unit_price_cents,line_cents,restock) VALUES(?,?,?,?,?,?,?)").bind(
+      uuid(), id, item.variantId, item.quantity, item.unitPriceCents, lineCents, item.restock ? 1 : 0
     ));
     if (item.restock) {
+      // Restock in stock units with the multiplier used on the original bill (catering 1 = 10).
+      const mult = ((await db.prepare("SELECT MAX(stock_multiplier) AS m FROM invoice_items WHERE invoice_id=? AND variant_id=?").bind(d.invoiceId, item.variantId).first<{ m: number | null }>())?.m) || 1;
       stmts.push(db.prepare(
         "INSERT INTO stock_balances VALUES('main',?,?) ON CONFLICT(warehouse_id,variant_id) DO UPDATE SET quantity=quantity+excluded.quantity"
-      ).bind(item.variantId, item.quantity));
+      ).bind(item.variantId, item.quantity * mult));
+      // Log the return so stock reports can show it (balance above is the source of truth).
+      stmts.push(db.prepare("INSERT INTO stock_movements(id,variant_id,from_warehouse,to_warehouse,quantity,reason,reference_id,created_at) VALUES(?,?,NULL,'main',?,'customer_return',?,?)").bind(uuid(), item.variantId, item.quantity * mult, id, now()));
     }
   }
   await db.batch(stmts);
@@ -1332,8 +1578,20 @@ app.patch("/api/customers/:id", async (c) => {
     creditLimitCents: z.number().int().nonnegative().optional(),
     creditDays: z.number().int().nonnegative().max(45).optional(),
     active: z.number().int().optional(),
+    areaId: z.string().max(64).nullable().optional(),
   }));
-  const sets: string[] = [], vals: (string|number)[] = [];
+  const sets: string[] = [], vals: (string|number|null)[] = [];
+  if (d.areaId !== undefined) {
+    if (d.areaId && !(await db.prepare("SELECT 1 FROM sales_areas WHERE id=?").bind(d.areaId).first())) return c.json({ error: "Choose a valid route / area" }, 400);
+    sets.push("area_id=?"); vals.push(d.areaId || null); // old bills keep the route they were made under
+  }
+  if (d.shopName !== undefined || d.phone !== undefined || d.areaId !== undefined) {
+    const cur = await db.prepare("SELECT shop_name,phone,area_id FROM customers WHERE id=?").bind(id).first<{ shop_name: string; phone: string; area_id: string | null }>();
+    if (cur) {
+      const dup = await duplicateCustomer(db, d.shopName ?? cur.shop_name, d.phone ?? cur.phone, d.areaId !== undefined ? d.areaId || null : cur.area_id, id);
+      if (dup) return c.json({ error: dup }, 409);
+    }
+  }
   if (d.shopName !== undefined) { sets.push("shop_name=?"); vals.push(d.shopName); }
   if (d.ownerName !== undefined) { sets.push("owner_name=?"); vals.push(d.ownerName); }
   if (d.phone !== undefined) { sets.push("phone=?"); vals.push(d.phone); }
