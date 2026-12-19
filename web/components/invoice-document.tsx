@@ -151,7 +151,11 @@ export function InvoiceA4({ m }: { m: InvoiceModel }) {
 /** Black-and-white receipt rendered at the printer's dot width (58mm=384, 80mm=576). */
 const priceTag = (t: string) => ({ wholesale: 'W/S', retail: 'RETAIL', shop: 'SHOP', special: 'SPECIAL' } as Record<string, string>)[t] || t.toUpperCase();
 
-export function InvoiceReceipt({ m, spec }: { m: InvoiceModel; spec: { dots: number; fontPx: number; marginDots: number; showLogo: boolean } }) {
+export function InvoiceReceipt({ m, spec }: { m: InvoiceModel; spec: {
+  dots: number; fontPx: number; marginDots: number; showLogo: boolean;
+  headerGapDots?: number; receiptInfoGapDots?: number; customerGapDots?: number; itemsGapDots?: number;
+  itemRowGapDots?: number; summaryGapDots?: number; totalsGapDots?: number; signatureGapDots?: number; bottomGapDots?: number;
+} }) {
   const { dots } = spec;
   const fs = spec.fontPx;
   return (
@@ -160,12 +164,13 @@ export function InvoiceReceipt({ m, spec }: { m: InvoiceModel; spec: { dots: num
       <div className="rcpt-c rcpt-b rcpt-brand">{m.business.name}</div>
       {m.business.address && <div className="rcpt-c">{m.business.address}</div>}
       {m.business.phone && <div className="rcpt-c">Tel {m.business.phone}</div>}
-      {/* 0.5 inch clear space (8 dots/mm × 12.7 mm) after the business contact block. */}
-      <div className="rcpt-address-gap" />
+      <div style={{ height: spec.headerGapDots ?? 102 }} />
       <div className="rcpt-div" />
       <div className="rcpt-c rcpt-b rcpt-sec">SALES RECEIPT</div>
+      <div style={{ height: spec.receiptInfoGapDots ?? 10 }} />
       <div className="rcpt-row"><span>Invoice</span><span>{m.number}</span></div>
       <div className="rcpt-row"><span>Date</span><span>{formatDate(m.date)}</span></div>
+      <div style={{ height: spec.customerGapDots ?? 10 }} />
       {/* Shop + owner name printed large and boxed so it is easy to read on the slip. */}
       <div style={{ border: '2px solid #000', borderRadius: 6, padding: '4px 6px', margin: '5px 0', textAlign: 'center' }}>
         <div style={{ fontSize: fs * 0.85, letterSpacing: '.08em' }}>CUSTOMER / SHOP</div>
@@ -175,27 +180,27 @@ export function InvoiceReceipt({ m, spec }: { m: InvoiceModel; spec: { dots: num
       {m.special && <div className="rcpt-row"><span>Customer type</span><span className="rcpt-b">SPECIAL</span></div>}
       <div className="rcpt-row"><span>Payment</span><span>{m.payType}{m.paymentMethod && m.payType !== 'Credit' ? ` (${m.paymentMethod})` : ''}</span></div>
       {/* Items: numbered, one block each, columns aligned, thin rule between items. */}
-      <div className="rcpt-gap" /><div className="rcpt-div" /><div className="rcpt-gap" />
+      <div style={{ height: spec.itemsGapDots ?? 10 }} /><div className="rcpt-div" /><div style={{ height: Math.max(4, (spec.itemsGapDots ?? 10) / 2) }} />
       <div className="rcpt-cols rcpt-head"><span>QTY</span><span>RATE</span><span>AMOUNT</span></div>
       <div className="rcpt-hr2" />
       {m.lines.map((l, i) => (
-        <div key={l.no} className={`rcpt-item${i ? ' rcpt-sep' : ''}`}>
+        <div key={l.no} className={`rcpt-item${i ? ' rcpt-sep' : ''}`} style={{ marginTop: i ? (spec.itemRowGapDots ?? 4) : 0, paddingTop: i ? (spec.itemRowGapDots ?? 4) : 0 }}>
           <div className="rcpt-name"><span>{l.no}. {l.product}{l.pack ? ` · ${l.pack}` : ''}</span>{l.priceType && <em>{priceTag(l.priceType)}</em>}</div>
           <div className="rcpt-cols"><span>{l.qty - (l.freeQty || 0)}</span><span>{lkr(l.unit, false)}</span><span className="rcpt-b">{lkr(l.total, false)}</span></div>
           {l.discount ? <div className="rcpt-row rcpt-sm"><span>Discount</span><span>-{lkr(l.discount, false)}</span></div> : null}
           {l.freeQty ? <div className="rcpt-row rcpt-free"><span>+ {l.freeQty} FREE ISSUE</span><span>FREE</span></div> : null}
         </div>
       ))}
-      <div className="rcpt-gap" /><div className="rcpt-div" />
+      <div style={{ height: spec.summaryGapDots ?? 10 }} /><div className="rcpt-div" />
       <div className="rcpt-row rcpt-sm"><span>Items: {m.lines.length}</span><span>Total qty: {m.lines.reduce((a, l) => a + l.qty - (l.freeQty || 0), 0)}</span></div>
       {m.freeCount > 0 && (
         <>
-          <div className="rcpt-gap" /><div className="rcpt-div" /><div className="rcpt-gap" />
+          <div style={{ height: spec.summaryGapDots ?? 10 }} /><div className="rcpt-div" /><div style={{ height: spec.summaryGapDots ?? 10 }} />
           <div className="rcpt-c rcpt-b rcpt-free-title">FREE ISSUE · <span lang="si">නොමිලේ</span></div>
           {m.freeIssue.filter(r => r.qty > 0).map(r => <div key={r.size} className="rcpt-free-summary"><span><b>{r.size}</b>{r.items.length ? ` · ${r.items.join(', ')}` : ''}</span><strong>{r.qty} FREE</strong></div>)}
         </>
       )}
-      <div className="rcpt-gap" /><div className="rcpt-div" />
+      <div style={{ height: spec.totalsGapDots ?? 10 }} /><div className="rcpt-div" />
       <div className="rcpt-tot">
         <div className="rcpt-row"><span>Subtotal</span><span>{lkr(m.subtotal, false)}</span></div>
         {m.itemDiscount + m.invoiceDiscount > 0 && <div className="rcpt-row"><span>Discounts</span><span>-{lkr(m.itemDiscount + m.invoiceDiscount, false)}</span></div>}
@@ -204,10 +209,11 @@ export function InvoiceReceipt({ m, spec }: { m: InvoiceModel; spec: { dots: num
         <div className="rcpt-row rcpt-b" style={{ fontSize: fs * 1.1 }}><span>Balance</span><span>{lkr(m.outstanding, false)}</span></div>
         {m.dueDate && <div className="rcpt-row"><span>Due</span><span>{formatDate(m.dueDate)}</span></div>}
       </div>
-      <div className="rcpt-gap" /><div className="rcpt-div" />
-      <div className="rcpt-sign"><div><i />Customer signature</div><div><i />S/R signature</div></div>
+      <div style={{ height: spec.signatureGapDots ?? 30 }} /><div className="rcpt-div" />
+      <div className="rcpt-sign" style={{ marginTop: 8 }}><div><i />Customer signature</div><div><i />S/R signature</div></div>
       {(m.ownerName || m.repName) && <div className="rcpt-sign rcpt-names"><div>{m.ownerName}</div><div>{m.repName}</div></div>}
       <div className="rcpt-c" style={{ marginTop: fs * 0.6 }}>Thank you! · ස්තුතියි</div>
+      <div style={{ height: spec.bottomGapDots ?? 24 }} />
     </div>
   );
 }

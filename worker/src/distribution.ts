@@ -498,6 +498,15 @@ routes.patch("/billing/settings", async (c) => {
           marginMm: z.number().min(0).max(10),
           showLogo: z.boolean(),
           copies: z.number().int().min(1).max(5),
+          headerGapMm: z.number().min(0).max(40).optional(),
+          receiptInfoGapMm: z.number().min(0).max(20).optional(),
+          customerGapMm: z.number().min(0).max(30).optional(),
+          itemsGapMm: z.number().min(0).max(30).optional(),
+          itemRowGapMm: z.number().min(0).max(10).optional(),
+          summaryGapMm: z.number().min(0).max(30).optional(),
+          totalsGapMm: z.number().min(0).max(30).optional(),
+          signatureGapMm: z.number().min(0).max(60).optional(),
+          bottomGapMm: z.number().min(0).max(60).optional(),
         })
         .refine((t) => t.printableWidthMm <= t.paperWidthMm, "Printable width cannot exceed paper width")
         .optional(),

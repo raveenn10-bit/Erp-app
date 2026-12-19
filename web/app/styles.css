@@ -1186,6 +1186,8 @@ select[multiple] option { padding: 8px; border-radius: 7px; }
 .prn-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
 .prn-fields label { display: grid; gap: 4px; font-size: 12.5px; font-weight: 600; }
 .prn-fields .check-field { display: flex; align-items: center; gap: 8px; align-self: end; min-height: 44px; }
+.prn-spacing-fields { padding-top: 4px; }
+.prn-reset-spacing { margin-top: 10px; width: 100%; justify-content: center; }
 .prn-preview { display: grid; justify-items: center; align-content: start; gap: 6px; background: #eef3f1; border-radius: 12px; padding: 14px 8px; }
 .prn-paper { background: #fff; box-shadow: 0 6px 18px rgba(0,0,0,.12); padding: 8px; overflow: hidden; border-radius: 2px; }
 .prn-preview small { color: #647773; font-size: 11.5px; }

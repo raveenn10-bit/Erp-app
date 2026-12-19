@@ -4,7 +4,7 @@ import { Bluetooth, Minus, Plus, Printer, ReceiptText, RefreshCw, Save, Share2 }
 import { InvoiceReceipt } from '@/components/invoice-document';
 import { isNative, type PrinterDevice } from '@/lib/native';
 import {
-  DEFAULT_PRINTER, listPairedPrinters, loadPrinter, paperSpec, printReceipt, sanitizeLayout, saveLayoutForAll,
+  DEFAULT_PRINTER, LAYOUT_DEFAULTS, listPairedPrinters, loadPrinter, paperSpec, printReceipt, sanitizeLayout, saveLayoutForAll,
   savePrinter, testReceiptModel, type PrinterSettings,
 } from '@/lib/invoice/printer';
 
@@ -124,6 +124,29 @@ export function PrinterSettingsPanel({ admin = false, businessName = '', onChang
               <label className="check-field"><input type="checkbox" checked={s.showLogo} onChange={e => update({ showLogo: e.target.checked })} /> Print logo</label>
             </div>
             <p className="muted">58 mm paper → printable 48 mm (384 dots). 80 mm → 72 mm (576 dots). If text is cut at the edges, lower the printable width or add margin.</p>
+          </fieldset>
+
+          <fieldset>
+            <legend>Bill spacing · <span lang="si">බිල්පතේ ඉඩ</span> <small>(live preview)</small></legend>
+            <p className="muted">Each section can be moved down separately. Values are millimetres on the printed paper.</p>
+            <div className="prn-fields prn-spacing-fields">
+              <NumField label="After address" value={s.headerGapMm} min={0} max={40} step={0.5} onCommit={v => update({ headerGapMm: v })} />
+              <NumField label="Receipt details" value={s.receiptInfoGapMm} min={0} max={20} step={0.5} onCommit={v => update({ receiptInfoGapMm: v })} />
+              <NumField label="Before customer" value={s.customerGapMm} min={0} max={30} step={0.5} onCommit={v => update({ customerGapMm: v })} />
+              <NumField label="Before items" value={s.itemsGapMm} min={0} max={30} step={0.5} onCommit={v => update({ itemsGapMm: v })} />
+              <NumField label="Between item rows" value={s.itemRowGapMm} min={0} max={10} step={0.5} onCommit={v => update({ itemRowGapMm: v })} />
+              <NumField label="Before summary" value={s.summaryGapMm} min={0} max={30} step={0.5} onCommit={v => update({ summaryGapMm: v })} />
+              <NumField label="Before subtotal / total" value={s.totalsGapMm} min={0} max={30} step={0.5} onCommit={v => update({ totalsGapMm: v })} />
+              <NumField label="Before signatures" value={s.signatureGapMm} min={0} max={60} step={0.5} onCommit={v => update({ signatureGapMm: v })} />
+              <NumField label="Bottom paper feed" value={s.bottomGapMm} min={0} max={60} step={0.5} onCommit={v => update({ bottomGapMm: v })} />
+            </div>
+            <button type="button" className="secondary prn-reset-spacing" onClick={() => update({
+              headerGapMm: LAYOUT_DEFAULTS.headerGapMm, receiptInfoGapMm: LAYOUT_DEFAULTS.receiptInfoGapMm,
+              customerGapMm: LAYOUT_DEFAULTS.customerGapMm, itemsGapMm: LAYOUT_DEFAULTS.itemsGapMm,
+              itemRowGapMm: LAYOUT_DEFAULTS.itemRowGapMm, summaryGapMm: LAYOUT_DEFAULTS.summaryGapMm,
+              totalsGapMm: LAYOUT_DEFAULTS.totalsGapMm, signatureGapMm: LAYOUT_DEFAULTS.signatureGapMm,
+              bottomGapMm: LAYOUT_DEFAULTS.bottomGapMm,
+            })}>Reset spacing</button>
           </fieldset>
         </div>
 

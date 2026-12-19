@@ -12,13 +12,26 @@ export type ThermalLayout = {
   marginMm: number;          // 0–10, left/right inside the printable area
   showLogo: boolean;
   copies: number;            // 1–5
+  headerGapMm: number;
+  receiptInfoGapMm: number;
+  customerGapMm: number;
+  itemsGapMm: number;
+  itemRowGapMm: number;
+  summaryGapMm: number;
+  totalsGapMm: number;
+  signatureGapMm: number;
+  bottomGapMm: number;
 };
 export type PrinterSettings = ThermalLayout & {
   /** rawbt = RawBT app; bluetooth = direct ESC/POS to a paired printer; system = Android print service. */
   mode: 'rawbt' | 'bluetooth' | 'system';
   device: PrinterDevice | null;
 };
-export const LAYOUT_DEFAULTS: ThermalLayout = { paperWidthMm: 58, printableWidthMm: 48, fontSizePx: 12, marginMm: 1, showLogo: false, copies: 1 };
+export const LAYOUT_DEFAULTS: ThermalLayout = {
+  paperWidthMm: 58, printableWidthMm: 48, fontSizePx: 12, marginMm: 1, showLogo: false, copies: 1,
+  headerGapMm: 12.5, receiptInfoGapMm: 2, customerGapMm: 2, itemsGapMm: 4,
+  itemRowGapMm: 1, summaryGapMm: 3, totalsGapMm: 5, signatureGapMm: 18, bottomGapMm: 8,
+};
 export const DEFAULT_PRINTER: PrinterSettings = { ...LAYOUT_DEFAULTS, mode: 'rawbt', device: null };
 const KEY = 'thermal-printer';
 
@@ -34,6 +47,15 @@ export function sanitizeLayout(raw: Partial<ThermalLayout> | null | undefined): 
     marginMm: clamp(r.marginMm, 0, 10, LAYOUT_DEFAULTS.marginMm),
     showLogo: typeof r.showLogo === 'boolean' ? r.showLogo : LAYOUT_DEFAULTS.showLogo,
     copies: Math.round(clamp(r.copies, 1, 5, 1)),
+    headerGapMm: clamp(r.headerGapMm, 0, 40, LAYOUT_DEFAULTS.headerGapMm),
+    receiptInfoGapMm: clamp(r.receiptInfoGapMm, 0, 20, LAYOUT_DEFAULTS.receiptInfoGapMm),
+    customerGapMm: clamp(r.customerGapMm, 0, 30, LAYOUT_DEFAULTS.customerGapMm),
+    itemsGapMm: clamp(r.itemsGapMm, 0, 30, LAYOUT_DEFAULTS.itemsGapMm),
+    itemRowGapMm: clamp(r.itemRowGapMm, 0, 10, LAYOUT_DEFAULTS.itemRowGapMm),
+    summaryGapMm: clamp(r.summaryGapMm, 0, 30, LAYOUT_DEFAULTS.summaryGapMm),
+    totalsGapMm: clamp(r.totalsGapMm, 0, 30, LAYOUT_DEFAULTS.totalsGapMm),
+    signatureGapMm: clamp(r.signatureGapMm, 0, 60, LAYOUT_DEFAULTS.signatureGapMm),
+    bottomGapMm: clamp(r.bottomGapMm, 0, 60, LAYOUT_DEFAULTS.bottomGapMm),
   };
 }
 export const layoutOf = (s: PrinterSettings): ThermalLayout => sanitizeLayout(s);
@@ -42,7 +64,14 @@ export const layoutOf = (s: PrinterSettings): ThermalLayout => sanitizeLayout(s)
 export function paperSpec(s: ThermalLayout): ReceiptSpec {
   const l = sanitizeLayout(s);
   const dots = Math.max(200, Math.min(832, Math.round(l.printableWidthMm) * 8));
-  return { dots, mm: l.paperWidthMm, fontPx: Math.round(l.fontSizePx * 1.8), marginDots: Math.round(l.marginMm * 8), showLogo: l.showLogo };
+  return {
+    dots, mm: l.paperWidthMm, fontPx: Math.round(l.fontSizePx * 1.8), marginDots: Math.round(l.marginMm * 8), showLogo: l.showLogo,
+    headerGapDots: Math.round(l.headerGapMm * 8), receiptInfoGapDots: Math.round(l.receiptInfoGapMm * 8),
+    customerGapDots: Math.round(l.customerGapMm * 8), itemsGapDots: Math.round(l.itemsGapMm * 8),
+    itemRowGapDots: Math.round(l.itemRowGapMm * 8), summaryGapDots: Math.round(l.summaryGapMm * 8),
+    totalsGapDots: Math.round(l.totalsGapMm * 8), signatureGapDots: Math.round(l.signatureGapMm * 8),
+    bottomGapDots: Math.round(l.bottomGapMm * 8),
+  };
 }
 
 /** Upgrade settings saved by older app versions ({ paper: '58' | '80' | 'custom', customMm, customDots }). */

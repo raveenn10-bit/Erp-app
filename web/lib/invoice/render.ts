@@ -48,7 +48,11 @@ export async function buildA4Pdf(m: InvoiceModel): Promise<Blob> {
 }
 
 /** Thermal receipt rendered to a 1-bit friendly canvas at printer dot width. */
-export type ReceiptSpec = { dots: number; mm: number; fontPx: number; marginDots: number; showLogo: boolean };
+export type ReceiptSpec = {
+  dots: number; mm: number; fontPx: number; marginDots: number; showLogo: boolean;
+  headerGapDots: number; receiptInfoGapDots: number; customerGapDots: number; itemsGapDots: number;
+  itemRowGapDots: number; summaryGapDots: number; totalsGapDots: number; signatureGapDots: number; bottomGapDots: number;
+};
 export async function renderReceiptCanvas(m: InvoiceModel, spec: ReceiptSpec): Promise<HTMLCanvasElement> {
   return renderOffscreen(createElement(InvoiceReceipt, { m, spec }), spec.dots, async host => snap(host.firstElementChild as HTMLElement, 1));
 }
